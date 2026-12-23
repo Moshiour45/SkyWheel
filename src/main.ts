@@ -4,6 +4,7 @@ import { FollowCamera } from './camera';
 import { MouseWheelCharacter } from './character';
 import { buildCourse } from './course';
 import { Environment } from './environment';
+import { MobileControls, type MobileInputSnapshot } from './mobile';
 import { PhysicsWorld } from './physics';
 import { createGameTextures } from './textures';
 import {
@@ -30,6 +31,7 @@ interface SkyWheelDebugHandle {
     totalWedges: number;
     activeCheckpointIdx: number;
     sectionName: string;
+    isTouchActive: boolean;
     wheel: WheelPhysicsState;
     config: PhysicsConfig;
   };
@@ -68,17 +70,27 @@ async function bootstrap(): Promise<void> {
     throw new Error('SkyWheel: required canvas element #game-canvas not found.');
   }
 
-  // 1. Renderer, Scene, Environment, Procedural Textures, Physics
+  // 1. Mobile Controls, Adaptive GPU Renderer, Scene, Environment, Procedural Textures, Physics
+  const mobile = new MobileControls(document.getElementById('mobile-controls'));
+  const isMobile = mobile.isTouchDevice;
+  const maxPixelRatio = isMobile ? 1.5 : 2;
+
+  const getViewportSize = (): { w: number; h: number } => ({
+    w: Math.max(1, Math.round(window.visualViewport?.width ?? window.innerWidth)),
+    h: Math.max(1, Math.round(window.visualViewport?.height ?? window.innerHeight)),
+  });
+  const initialSize = getViewportSize();
+
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+  renderer.setSize(initialSize.w, initialSize.h);
 
   const scene = new THREE.Scene();
-  const environment = new Environment(scene, renderer);
+  const environment = new Environment(scene, renderer, { isMobile });
   const textures = createGameTextures();
   const physics = await PhysicsWorld.create({ ...DEFAULT_PHYSICS_CONFIG });
 
@@ -89,7 +101,7 @@ async function bootstrap(): Promise<void> {
   const character = new MouseWheelCharacter(textures);
   scene.add(character.group);
 
-  const camera = new FollowCamera(canvas, window.innerWidth / Math.max(1, window.innerHeight));
+  const camera = new FollowCamera(canvas, initialSize.w / initialSize.h);
   const audio = new SoundEngine();
 
   // 3. Mutable Run State
@@ -104,6 +116,8 @@ async function bootstrap(): Promise<void> {
   let lastCharge = 0;
   let forcedWipeout = false;
   let victoryConfettiTimer = 0;
+  let pendingTouchJumpRelease = false;
+  let lastTouchActive = mobile.isTouchActive();
 
   const keys = {
     forward: false,
@@ -121,9 +135,14 @@ async function bootstrap(): Promise<void> {
     keys.right = false;
     keys.jumpHeld = false;
     keys.jumpJustReleased = false;
+    pendingTouchJumpRelease = false;
   }
 
-  function makeInputSnapshot(allowControls: boolean): InputState {
+  function makeInputSnapshot(
+    allowControls: boolean,
+    touch?: MobileInputSnapshot,
+    touchJumpJustReleased = false,
+  ): InputState {
     if (!allowControls) {
       return {
         forward: false,
@@ -136,13 +155,19 @@ async function bootstrap(): Promise<void> {
         cameraPitch: camera.pitch,
       };
     }
+    const moveAxis =
+      touch && Math.abs(touch.moveAxis) > 0.01 ? touch.moveAxis : undefined;
+    const steerAxis =
+      touch && Math.abs(touch.steerAxis) > 0.01 ? touch.steerAxis : undefined;
     return {
       forward: keys.forward,
       backward: keys.backward,
       left: keys.left,
       right: keys.right,
-      jumpHeld: keys.jumpHeld,
-      jumpJustReleased: keys.jumpJustReleased,
+      moveAxis,
+      steerAxis,
+      jumpHeld: keys.jumpHeld || Boolean(touch?.jumpHeld),
+      jumpJustReleased: keys.jumpJustReleased || touchJumpJustReleased,
       cameraYaw: camera.yaw,
       cameraPitch: camera.pitch,
     };
@@ -150,6 +175,18 @@ async function bootstrap(): Promise<void> {
 
   // Forward-declared UI reference so callbacks & helpers can interact cleanly
   let ui!: GameUI;
+
+  function syncTouchMode(): void {
+    const active = mobile.isTouchActive();
+    if (active !== lastTouchActive) {
+      lastTouchActive = active;
+      ui.setTouchMode(active);
+    }
+  }
+
+  function syncMobileVisibility(): void {
+    mobile.setVisible(phase === 'playing' && !ui.isTuningOpen());
+  }
 
   function respawnAtCheckpoint(index: number): void {
     const clampedIdx = Math.max(0, Math.min(course.checkpoints.length - 1, index));
@@ -160,6 +197,7 @@ async function bootstrap(): Promise<void> {
     lastCharge = 0;
     physicsAccumulator = 0;
     clearInputKeys();
+    mobile.reset();
 
     physics.setFallY(cp.fallY);
     physics.respawn(cp.spawnPos, cp.spawnYaw);
@@ -176,6 +214,9 @@ async function bootstrap(): Promise<void> {
     lastCharge = 0;
     keys.jumpHeld = false;
     keys.jumpJustReleased = false;
+    pendingTouchJumpRelease = false;
+    mobile.reset();
+    syncMobileVisibility();
 
     audio.playWipeout();
     environment.spawnCheeseCrumbs(pos, 28, 1.3);
@@ -205,8 +246,11 @@ async function bootstrap(): Promise<void> {
 
     respawnAtCheckpoint(0);
     ui.showPlaying();
+    syncMobileVisibility();
     camera.resetBehind(cp0.spawnYaw, cp0.spawnPos);
-    camera.requestPointerLock();
+    if (!mobile.isTouchActive()) {
+      camera.requestPointerLock();
+    }
   }
 
   function manualRespawn(): void {
@@ -214,6 +258,7 @@ async function bootstrap(): Promise<void> {
     audio.unlock();
     respawnAtCheckpoint(activeCheckpointIdx);
     phase = 'playing';
+    syncMobileVisibility();
     ui.showBanner('Respawned', 'info', 1200);
   }
 
@@ -257,7 +302,9 @@ async function bootstrap(): Promise<void> {
     onTuningToggle: (isOpen: boolean) => {
       if (isOpen) {
         camera.exitPointerLock();
+        mobile.reset();
       }
+      syncMobileVisibility();
     },
   });
 
@@ -266,8 +313,11 @@ async function bootstrap(): Promise<void> {
   cp0.activated = true;
   cp0.activateVisual();
   respawnAtCheckpoint(0);
+  lastTouchActive = mobile.isTouchActive();
+  ui.setTouchMode(lastTouchActive);
   ui.setMuted(audio.isMuted());
   ui.showTitle();
+  syncMobileVisibility();
 
   // Settle initial wheel state cleanly onto Start Plaza deck before frame 1
   let wheelState: WheelPhysicsState = physics.getState();
@@ -276,24 +326,47 @@ async function bootstrap(): Promise<void> {
   }
   character.update(FIXED_DT, 0, wheelState);
 
-  // 6. Resize & Input Listeners
-  window.addEventListener('resize', () => {
-    const w = window.innerWidth;
-    const h = Math.max(1, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  // 6. Viewport Resize, Orientation, Audio Unlock & Input Listeners
+  let orientationResizeTimer: number | null = null;
+  function handleViewportResize(): void {
+    const { w, h } = getViewportSize();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
     renderer.setSize(w, h);
     camera.setResize(w, h);
+  }
+
+  window.addEventListener('resize', handleViewportResize);
+  window.addEventListener('orientationchange', () => {
+    handleViewportResize();
+    if (orientationResizeTimer !== null) {
+      window.clearTimeout(orientationResizeTimer);
+    }
+    orientationResizeTimer = window.setTimeout(() => {
+      orientationResizeTimer = null;
+      handleViewportResize();
+    }, 120);
   });
+  window.visualViewport?.addEventListener('resize', handleViewportResize);
+
+  const onFirstUserGesture = (): void => {
+    audio.unlock();
+    syncTouchMode();
+  };
+  window.addEventListener('touchstart', onFirstUserGesture, { passive: true, once: true });
+  window.addEventListener('pointerdown', onFirstUserGesture, { passive: true, once: true });
 
   canvas.addEventListener('click', () => {
     if (phase === 'playing' && !ui.isTuningOpen()) {
       audio.unlock();
-      camera.requestPointerLock();
+      if (!mobile.isTouchActive()) {
+        camera.requestPointerLock();
+      }
     }
   });
 
   window.addEventListener('blur', () => {
     clearInputKeys();
+    mobile.reset();
   });
 
   window.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -397,6 +470,7 @@ async function bootstrap(): Promise<void> {
         totalWedges: course.totalCollectibles,
         activeCheckpointIdx,
         sectionName: course.checkpoints[activeCheckpointIdx]?.name ?? 'Start Plaza',
+        isTouchActive: mobile.isTouchActive(),
         wheel: physics.getState(),
         config: physics.getConfig(),
       }),
@@ -411,6 +485,7 @@ async function bootstrap(): Promise<void> {
           phase = 'playing';
           ui.showPlaying();
         }
+        syncMobileVisibility();
         wheelState = physics.getState();
         const cp = course.checkpoints[clampedIdx];
         return {
@@ -432,12 +507,14 @@ async function bootstrap(): Promise<void> {
         forcedWipeout = false;
         wipeoutTimer = 0;
         clearInputKeys();
+        mobile.reset();
         physics.setFallY(lastCp.fallY);
         physics.respawn(targetPos, 0);
         character.reset();
         camera.resetBehind(0, targetPos);
         phase = 'playing';
         ui.showPlaying();
+        syncMobileVisibility();
         wheelState = physics.getState();
       },
       triggerTestWipeout: () => {
@@ -469,6 +546,9 @@ async function bootstrap(): Promise<void> {
     const frameDt = Math.max(0.0001, Math.min(rawDt, MAX_FRAME_DT));
     totalElapsed += frameDt;
 
+    // Dynamically sync UI touch layout when a hybrid device or DevTools triggers first touch
+    syncTouchMode();
+
     if (phase === 'title') {
       // Keep physics alive at rest on Start Plaza so wheel & props stay grounded
       physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
@@ -490,13 +570,18 @@ async function bootstrap(): Promise<void> {
       camera.camera.lookAt(titleLookTarget);
     } else if (phase === 'playing') {
       elapsedRunSec += frameDt;
+      const touch = mobile.consumeInput();
+      if (touch.jumpJustReleased) {
+        pendingTouchJumpRelease = true;
+      }
       physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 4);
 
       while (physicsAccumulator >= FIXED_DT && phase === 'playing') {
-        const stepInput = makeInputSnapshot(true);
+        const stepInput = makeInputSnapshot(true, touch, pendingTouchJumpRelease);
         wheelState = physics.step(FIXED_DT, stepInput);
-        // Clear release edge immediately after first physics step
+        // Clear release edges immediately after first physics substep
         keys.jumpJustReleased = false;
+        pendingTouchJumpRelease = false;
         physicsAccumulator -= FIXED_DT;
 
         if (wheelState.chargeRatio > 0.01) {
@@ -562,6 +647,8 @@ async function bootstrap(): Promise<void> {
           phase = 'victory';
           victoryConfettiTimer = 1.8;
           clearInputKeys();
+          mobile.reset();
+          syncMobileVisibility();
           camera.exitPointerLock();
           audio.playVictory();
           environment.spawnVictoryConfetti(course.finishZone.position);
@@ -586,6 +673,7 @@ async function bootstrap(): Promise<void> {
         respawnAtCheckpoint(activeCheckpointIdx);
         wheelState = physics.getState();
         phase = 'playing';
+        syncMobileVisibility();
       }
     } else if (phase === 'victory') {
       // Gentle celebratory orbit around Summit Arch + periodic confetti bursts
@@ -627,6 +715,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const isActivelyPlaying = phase === 'playing';
+    mobile.setChargeRatio(isActivelyPlaying ? wheelState.chargeRatio : 0);
     audio.updateRolling(
       frameDt,
       isActivelyPlaying ? wheelState.speed : 0,

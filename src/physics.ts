@@ -320,11 +320,20 @@ export class PhysicsWorld {
       this.chargeRatio = 0;
     }
 
+    const moveInput =
+      input.moveAxis !== undefined && Math.abs(input.moveAxis) > 0.01
+        ? clamp(input.moveAxis, -1, 1)
+        : (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+    const steerInput =
+      input.steerAxis !== undefined && Math.abs(input.steerAxis) > 0.01
+        ? clamp(input.steerAxis, -1, 1)
+        : (input.right ? 1 : 0) - (input.left ? 1 : 0);
+
     for (let i = 0; i < substeps; i++) {
-      this.stepSubstep(subDt, input);
+      this.stepSubstep(subDt, input, moveInput, steerInput);
     }
 
-    const animState = this.computeAnimState(input);
+    const animState = this.computeAnimState(moveInput, steerInput);
     this.lastState = this.buildState(animState);
     return this.getState();
   }
@@ -339,7 +348,12 @@ export class PhysicsWorld {
     };
   }
 
-  private stepSubstep(dt: number, input: InputState): void {
+  private stepSubstep(
+    dt: number,
+    input: InputState,
+    moveInput: number,
+    steerInput: number,
+  ): void {
     const pos = this.wheelBody.translation();
     const rot = this.wheelBody.rotation();
     const linVel = this.wheelBody.linvel();
@@ -389,13 +403,13 @@ export class PhysicsWorld {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
 
-    // Mouse turn-around facing state (S key reverses mouse facing +1 -> -1 over 0.18s)
+    // Mouse turn-around facing state (reverse input flips mouse facing +1 -> -1 over 0.18s)
     const forwardSpeed = dot3(linVel, forwardHoriz);
     if (!this.isWipedOut) {
-      if (input.backward && !input.forward) {
+      if (moveInput < -0.15) {
         this.targetFacing = -1;
         this.reverseReleaseTimer = 0.35;
-      } else if (input.forward || forwardSpeed > 1.2) {
+      } else if (moveInput > 0.15 || forwardSpeed > 1.2) {
         this.targetFacing = 1;
         this.reverseReleaseTimer = 0;
       } else if (this.targetFacing < 0) {
@@ -441,7 +455,9 @@ export class PhysicsWorld {
 
       const mass = this.wheelBody.mass();
       const rollRate = dot3(angVel, forwardHoriz);
-      const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+      // steerInput is -1 left, +1 right; yaw torque uses +yaw for left, -yaw for right
+      const yawSteer = -steerInput;
+      const steerMag = Math.abs(steerInput);
 
       // 1. Upright balance PD controller around wheel's forward horizontal axis
       const stiffnessScale = this.grounded ? 1.0 : 0.45;
@@ -459,47 +475,50 @@ export class PhysicsWorld {
       if (this.grounded) {
         const speedNorm = clamp(Math.abs(forwardSpeed) / Math.max(1, this.config.maxSpeed), 0, 1);
         const yawStrength = this.config.steerTorque * (0.58 + 0.22 * speedNorm);
-        ty += steerInput * yawStrength;
+        ty += yawSteer * yawStrength;
 
         // Subtle lean torque into turns for authentic cheese-wheel wobble feel
-        const leanTorque = steerInput * this.config.steerTorque * (0.14 + 0.16 * speedNorm);
+        const leanTorque = yawSteer * this.config.steerTorque * (0.14 + 0.16 * speedNorm);
         tx += forwardHoriz.x * leanTorque;
         tz += forwardHoriz.z * leanTorque;
 
-        // Crisp yaw damping so wheel stops spinning cleanly on key release
-        const yawDamp = steerInput === 0 ? 3.2 : 1.45;
+        // Crisp yaw damping so wheel stops spinning cleanly on release
+        const yawDamp = lerp(3.2, 1.45, steerMag);
         ty -= angVel.y * yawDamp;
 
         // Optional gentle camera POV steering assist when rolling forward
-        if (this.config.povAssist > 0 && input.forward && !input.backward) {
+        if (this.config.povAssist > 0 && moveInput > 0.05) {
           const yawDiff = wrapAngle(input.cameraYaw - this.headingYaw);
-          const assistWeight = steerInput === 0 ? 1.0 : 0.22;
+          const assistWeight = lerp(1.0, 0.22, steerMag);
           const povTorque =
             clamp(yawDiff, -0.85, 0.85) *
             this.config.steerTorque *
             this.config.povAssist *
             assistWeight *
+            moveInput *
             0.72;
           ty += povTorque;
         }
       } else {
         // Air yaw alignment + subtle air horizontal nudging
-        ty += steerInput * this.config.steerTorque * 0.42 - angVel.y * 1.4;
+        ty += yawSteer * this.config.steerTorque * 0.42 - angVel.y * 1.4;
 
         const airAccel = this.config.airControl * mass;
         if (airAccel > 0) {
-          const driveInput = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
-          if (driveInput !== 0) {
-            const allowForward = driveInput > 0 ? forwardSpeed < this.config.maxSpeed : forwardSpeed > -this.config.maxSpeed * 0.65;
+          if (Math.abs(moveInput) > 0.01) {
+            const allowForward =
+              moveInput > 0
+                ? forwardSpeed < this.config.maxSpeed
+                : forwardSpeed > -this.config.maxSpeed * 0.65;
             if (allowForward) {
-              fx += forwardHoriz.x * driveInput * airAccel;
-              fz += forwardHoriz.z * driveInput * airAccel;
+              fx += forwardHoriz.x * moveInput * airAccel;
+              fz += forwardHoriz.z * moveInput * airAccel;
             }
           }
-          if (steerInput !== 0) {
+          if (steerMag > 0.01) {
             // Slight lateral air nudge in turn direction (left = -axleHoriz, right = +axleHoriz)
-            fx -= axleHoriz.x * steerInput * airAccel * 0.45;
-            fz -= axleHoriz.z * steerInput * airAccel * 0.45;
+            fx += axleHoriz.x * steerInput * airAccel * 0.45;
+            fz += axleHoriz.z * steerInput * airAccel * 0.45;
           }
         }
       }
@@ -510,10 +529,10 @@ export class PhysicsWorld {
         const reverseMaxSpd = maxSpd * 0.62;
         const chargeDriveScale = this.chargeRatio > 0.02 ? 0.78 : 1.0;
 
-        if (input.forward && !input.backward) {
+        if (moveInput > 0.01) {
           const rampBand = Math.max(2.5, maxSpd * 0.35);
           const headroom = clamp((maxSpd - forwardSpeed) / rampBand, 0, 1);
-          const driveTorque = this.config.rollTorque * headroom * chargeDriveScale;
+          const driveTorque = this.config.rollTorque * headroom * chargeDriveScale * moveInput;
 
           // Negative torque around +axleWorld rolls wheel forward along -Z
           tx -= axleWorld.x * driveTorque;
@@ -521,36 +540,39 @@ export class PhysicsWorld {
           tz -= axleWorld.z * driveTorque;
 
           // Subtle forward force assist so climbing ramps feels lively & responsive
-          const assistForce = this.config.rollTorque * 0.42 * headroom * chargeDriveScale;
+          const assistForce = this.config.rollTorque * 0.42 * headroom * chargeDriveScale * moveInput;
           fx += forwardHoriz.x * assistForce;
           fz += forwardHoriz.z * assistForce;
-        } else if (input.backward && !input.forward) {
+        } else if (moveInput < -0.15) {
+          const revStrength = -moveInput;
           if (forwardSpeed > 0.45) {
             // Responsive braking while rolling forward
             const brakeScale = clamp(forwardSpeed / 3.0, 0.35, 1.35);
-            const brakeTorque = this.config.reverseTorque * 1.15 * brakeScale;
+            const brakeTorque = this.config.reverseTorque * 1.15 * brakeScale * revStrength;
             tx += axleWorld.x * brakeTorque;
             ty += axleWorld.y * brakeTorque;
             tz += axleWorld.z * brakeTorque;
 
-            const brakeForce = this.config.reverseTorque * 0.55 * brakeScale;
+            const brakeForce = this.config.reverseTorque * 0.55 * brakeScale * revStrength;
             fx -= forwardHoriz.x * brakeForce;
             fz -= forwardHoriz.z * brakeForce;
           } else {
             // Smooth reverse rolling
             const revBand = Math.max(2.0, reverseMaxSpd * 0.4);
             const revHeadroom = clamp((reverseMaxSpd + forwardSpeed) / revBand, 0, 1);
-            const revTorque = this.config.reverseTorque * revHeadroom * chargeDriveScale;
+            const revTorque =
+              this.config.reverseTorque * revHeadroom * chargeDriveScale * revStrength;
             tx += axleWorld.x * revTorque;
             ty += axleWorld.y * revTorque;
             tz += axleWorld.z * revTorque;
 
-            const revForce = this.config.reverseTorque * 0.36 * revHeadroom * chargeDriveScale;
+            const revForce =
+              this.config.reverseTorque * 0.36 * revHeadroom * chargeDriveScale * revStrength;
             fx -= forwardHoriz.x * revForce;
             fz -= forwardHoriz.z * revForce;
           }
         } else if (this.grounded) {
-          // Gentle coasting resistance when neither W nor S is pressed
+          // Gentle coasting resistance when drive input is neutral
           const spinVel = dot3(angVel, axleWorld);
           tx -= axleWorld.x * spinVel * 0.45;
           ty -= axleWorld.y * spinVel * 0.45;
@@ -592,9 +614,9 @@ export class PhysicsWorld {
 
         // Small directional hop boost so charged jumps clear gaps smoothly
         let boostDir = 0;
-        if (input.backward && !input.forward && forwardSpeed < -0.5) {
-          boostDir = -0.65;
-        } else if (input.forward || forwardSpeed >= -0.4) {
+        if (moveInput < -0.15 && forwardSpeed < -0.5) {
+          boostDir = -0.65 * Math.abs(moveInput);
+        } else if (moveInput > 0.1 || forwardSpeed >= -0.4) {
           const speedRoom = clamp(
             (this.config.maxSpeed - forwardSpeed) / Math.max(3, this.config.maxSpeed * 0.5),
             0.25,
@@ -714,7 +736,7 @@ export class PhysicsWorld {
     return false;
   }
 
-  private computeAnimState(input: InputState): MouseAnimState {
+  private computeAnimState(moveInput: number, steerInput: number): MouseAnimState {
     if (this.isWipedOut) return 'wipeout';
     if (!this.grounded) return 'airborne';
     if (this.chargeRatio > 0.02) return 'chargeCrouch';
@@ -728,10 +750,10 @@ export class PhysicsWorld {
     };
     const forwardSpeed = dot3(linVel, forwardHoriz);
 
-    if (this.mouseFacing < -0.5 && (input.backward || forwardSpeed < -0.35)) {
+    if (this.mouseFacing < -0.5 && (moveInput < -0.15 || forwardSpeed < -0.35)) {
       return 'runReverse';
     }
-    if (input.forward || input.left || input.right || Math.abs(forwardSpeed) > 0.4) {
+    if (moveInput > 0.1 || Math.abs(steerInput) > 0.1 || Math.abs(forwardSpeed) > 0.4) {
       return 'runForward';
     }
     return 'idle';

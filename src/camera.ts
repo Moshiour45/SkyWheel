@@ -7,14 +7,22 @@ const MAX_PITCH = 1.18;
 
 const DEFAULT_DISTANCE = 7.6;
 const MIN_DISTANCE = 5.5;
-const MAX_DISTANCE = 11.0;
+const MAX_DISTANCE = 12.5;
 
 const BASE_FOV = 58;
 const MAX_FOV = 68;
 
+const PORTRAIT_ASPECT_THRESHOLD = 0.85;
+const PORTRAIT_FOV_BONUS = 8;
+const PORTRAIT_DISTANCE_BONUS = 1.6;
+
 const LOCK_SENSITIVITY = 0.0024;
 const DRAG_SENSITIVITY = 0.0052;
+const TOUCH_ORBIT_SENSITIVITY = 0.0068;
+const PINCH_ZOOM_SENSITIVITY = 0.024;
 const WHEEL_ZOOM_SENSITIVITY = 0.004;
+
+const IGNORED_TOUCH_SELECTOR = '[data-mobile-control], button, input, #tuning-panel';
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -39,11 +47,16 @@ export class FollowCamera {
 
   private distance = DEFAULT_DISTANCE;
   private targetDistance = DEFAULT_DISTANCE;
+  private isPortrait = false;
+  private portraitBlend = 0;
 
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private manualLookTimer = 0;
+
+  private activeTouches = new Map<number, { x: number; y: number }>();
+  private lastPinchDistance: number | null = null;
 
   private shakeIntensity = 0;
   private shakePhase = 0;
@@ -59,8 +72,16 @@ export class FollowCamera {
     this.canvas = canvas;
     this.viewportWidth = Math.max(1, canvas.clientWidth || window.innerWidth);
     this.viewportHeight = Math.max(1, canvas.clientHeight || window.innerHeight);
+    this.isPortrait = aspect < PORTRAIT_ASPECT_THRESHOLD;
+    this.portraitBlend = this.isPortrait ? 1 : 0;
+    this.distance = this.targetDistance + PORTRAIT_DISTANCE_BONUS * this.portraitBlend;
 
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV, aspect, 0.1, 900);
+    this.camera = new THREE.PerspectiveCamera(
+      BASE_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend,
+      aspect,
+      0.1,
+      900,
+    );
     this.camera.position.copy(this.currentCamPos);
     this.camera.lookAt(this.currentLookTarget);
 
@@ -68,8 +89,10 @@ export class FollowCamera {
   }
 
   requestPointerLock(): void {
+    if (this.isCoarsePointerDevice()) return;
+    if (typeof this.canvas.requestPointerLock !== 'function') return;
     try {
-      const result = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      const result = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
       if (result && typeof result.catch === 'function') {
         result.catch(() => {
           // Ignore browser pointer-lock gesture rejections; drag-orbit fallback works seamlessly
@@ -97,7 +120,9 @@ export class FollowCamera {
   setResize(width: number, height: number): void {
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
-    this.camera.aspect = this.viewportWidth / this.viewportHeight;
+    const aspect = this.viewportWidth / this.viewportHeight;
+    this.isPortrait = aspect < PORTRAIT_ASPECT_THRESHOLD;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
   }
 
@@ -106,14 +131,15 @@ export class FollowCamera {
     this.pitch = DEFAULT_PITCH;
     this.shakeIntensity = 0;
     this.manualLookTimer = 0;
-    this.distance = this.targetDistance;
+    this.portraitBlend = this.isPortrait ? 1 : 0;
+    this.distance = this.targetDistance + PORTRAIT_DISTANCE_BONUS * this.portraitBlend;
 
     this.currentLookTarget.set(targetPos.x, targetPos.y + 0.95, targetPos.z);
     this.computeOrbitPosition(this.currentLookTarget, this.currentCamPos);
 
     this.camera.position.copy(this.currentCamPos);
     this.camera.lookAt(this.currentLookTarget);
-    this.camera.fov = BASE_FOV;
+    this.camera.fov = BASE_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
     this.camera.updateProjectionMatrix();
     this.initialized = true;
   }
@@ -134,6 +160,7 @@ export class FollowCamera {
     if (
       autoFollow &&
       !this.isDragging &&
+      this.activeTouches.size === 0 &&
       this.manualLookTimer <= 0 &&
       !state.isWipedOut &&
       state.speed > 0.75
@@ -145,9 +172,15 @@ export class FollowCamera {
       this.yaw = wrapAngle(this.yaw + yawDelta * alpha);
     }
 
-    // Smooth zoom damping
+    // Smoothly adapt framing for narrow portrait viewports
+    const portraitTarget = this.isPortrait ? 1 : 0;
+    const portraitAlpha = 1 - Math.exp(-6.0 * safeDt);
+    this.portraitBlend += (portraitTarget - this.portraitBlend) * portraitAlpha;
+
+    // Smooth zoom damping (with portrait pullback bonus)
+    const desiredDistance = this.targetDistance + PORTRAIT_DISTANCE_BONUS * this.portraitBlend;
     const zoomAlpha = 1 - Math.exp(-10.0 * safeDt);
-    this.distance += (this.targetDistance - this.distance) * zoomAlpha;
+    this.distance += (desiredDistance - this.distance) * zoomAlpha;
 
     // Look target slightly above wheel center with subtle forward velocity lead
     const forwardX = -Math.sin(state.headingYaw);
@@ -170,9 +203,11 @@ export class FollowCamera {
     const posAlpha = 1 - Math.exp(-9.5 * safeDt);
     this.currentCamPos.lerp(this.desiredCamPos, posAlpha);
 
-    // Dynamic speed FOV boost (58 -> 68 deg)
+    // Dynamic speed FOV boost (58 -> 68 deg, +8 deg in narrow portrait viewports)
     const speedRatio = clamp((state.speed - 2.0) / 11.5, 0, 1);
-    const desiredFov = BASE_FOV + (MAX_FOV - BASE_FOV) * speedRatio;
+    const baseFov = BASE_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
+    const maxFov = MAX_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
+    const desiredFov = baseFov + (maxFov - baseFov) * speedRatio;
     const fovAlpha = 1 - Math.exp(-5.5 * safeDt);
     const nextFov = this.camera.fov + (desiredFov - this.camera.fov) * fovAlpha;
     if (Math.abs(nextFov - this.camera.fov) > 0.01) {
@@ -222,9 +257,37 @@ export class FollowCamera {
     document.removeEventListener('pointerlockerror', this.onPointerLockError);
     window.removeEventListener('mousemove', this.onMouseMove);
     window.removeEventListener('mouseup', this.onMouseUp);
-    window.removeEventListener('blur', this.onMouseUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('touchstart', this.onTouchStart);
+    this.canvas.removeEventListener('touchmove', this.onTouchMove);
+    this.canvas.removeEventListener('touchend', this.onTouchEnd);
+    this.canvas.removeEventListener('touchcancel', this.onTouchEnd);
+    this.activeTouches.clear();
+    this.lastPinchDistance = null;
+  }
+
+  private isCoarsePointerDevice(): boolean {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    const noHover = window.matchMedia?.('(hover: none)')?.matches ?? false;
+    const hasTouch = (navigator.maxTouchPoints ?? 0) > 0;
+    return coarse || (noHover && hasTouch);
+  }
+
+  private isIgnoredTouchTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    return target.closest(IGNORED_TOUCH_SELECTOR) !== null;
+  }
+
+  private getPinchDistance(): number | null {
+    if (this.activeTouches.size < 2) return null;
+    const iter = this.activeTouches.values();
+    const first = iter.next().value;
+    const second = iter.next().value;
+    if (!first || !second) return null;
+    return Math.hypot(second.x - first.x, second.y - first.y);
   }
 
   private computeOrbitPosition(target: THREE.Vector3, out: THREE.Vector3): void {
@@ -245,9 +308,13 @@ export class FollowCamera {
     document.addEventListener('pointerlockerror', this.onPointerLockError);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
-    window.addEventListener('blur', this.onMouseUp);
+    window.addEventListener('blur', this.onWindowBlur);
     this.canvas.addEventListener('mousedown', this.onMouseDown);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: true });
+    this.canvas.addEventListener('touchstart', this.onTouchStart, { passive: false });
+    this.canvas.addEventListener('touchmove', this.onTouchMove, { passive: false });
+    this.canvas.addEventListener('touchend', this.onTouchEnd, { passive: false });
+    this.canvas.addEventListener('touchcancel', this.onTouchEnd, { passive: false });
   }
 
   private readonly onPointerLockChange = (): void => {
@@ -296,11 +363,121 @@ export class FollowCamera {
     this.isDragging = false;
   };
 
+  private readonly onWindowBlur = (): void => {
+    this.isDragging = false;
+    this.activeTouches.clear();
+    this.lastPinchDistance = null;
+  };
+
   private readonly onWheel = (e: WheelEvent): void => {
     this.targetDistance = clamp(
       this.targetDistance + e.deltaY * WHEEL_ZOOM_SENSITIVITY,
       MIN_DISTANCE,
       MAX_DISTANCE,
     );
+  };
+
+  private readonly onTouchStart = (e: TouchEvent): void => {
+    let added = false;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      if (!touch || this.isIgnoredTouchTarget(touch.target)) continue;
+      this.activeTouches.set(touch.identifier, {
+        x: touch.clientX,
+        y: touch.clientY,
+      });
+      added = true;
+    }
+
+    if (!added) return;
+
+    e.preventDefault();
+    if (this.activeTouches.size >= 2) {
+      this.lastPinchDistance = this.getPinchDistance();
+    } else {
+      this.lastPinchDistance = null;
+    }
+  };
+
+  private readonly onTouchMove = (e: TouchEvent): void => {
+    if (this.activeTouches.size === 0) return;
+
+    let handled = false;
+    if (this.activeTouches.size === 1) {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        if (!touch) continue;
+        const prev = this.activeTouches.get(touch.identifier);
+        if (!prev) continue;
+
+        const dx = clamp(touch.clientX - prev.x, -120, 120);
+        const dy = clamp(touch.clientY - prev.y, -120, 120);
+        prev.x = touch.clientX;
+        prev.y = touch.clientY;
+
+        this.yaw = wrapAngle(this.yaw - dx * TOUCH_ORBIT_SENSITIVITY);
+        this.pitch = clamp(this.pitch + dy * TOUCH_ORBIT_SENSITIVITY, MIN_PITCH, MAX_PITCH);
+        this.manualLookTimer = 1.15;
+        handled = true;
+      }
+    } else {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        if (!touch) continue;
+        const prev = this.activeTouches.get(touch.identifier);
+        if (!prev) continue;
+        prev.x = touch.clientX;
+        prev.y = touch.clientY;
+        handled = true;
+      }
+
+      if (handled) {
+        const pinchDist = this.getPinchDistance();
+        if (pinchDist !== null && this.lastPinchDistance !== null) {
+          const delta = this.lastPinchDistance - pinchDist;
+          this.targetDistance = clamp(
+            this.targetDistance + delta * PINCH_ZOOM_SENSITIVITY,
+            MIN_DISTANCE,
+            MAX_DISTANCE,
+          );
+          this.manualLookTimer = 0.6;
+        }
+        this.lastPinchDistance = pinchDist;
+      }
+    }
+
+    if (handled) {
+      e.preventDefault();
+    }
+  };
+
+  private readonly onTouchEnd = (e: TouchEvent): void => {
+    let removed = false;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      if (!touch) continue;
+      if (this.activeTouches.delete(touch.identifier)) {
+        removed = true;
+      }
+    }
+
+    if (!removed) return;
+
+    if (this.activeTouches.size < 2) {
+      this.lastPinchDistance = null;
+    } else {
+      this.lastPinchDistance = this.getPinchDistance();
+    }
+
+    // Re-sync remaining touch position so lifting one finger from a pinch never jumps orbit
+    for (let i = 0; i < e.touches.length; i++) {
+      const touch = e.touches[i];
+      if (!touch) continue;
+      const existing = this.activeTouches.get(touch.identifier);
+      if (existing) {
+        existing.x = touch.clientX;
+        existing.y = touch.clientY;
+      }
+    }
   };
 }

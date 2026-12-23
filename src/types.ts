@@ -86,6 +86,8 @@ export interface InputState {
   backward: boolean;
   left: boolean;
   right: boolean;
+  moveAxis?: number;   // optional analog [-1..+1], +1 forward, -1 reverse
+  steerAxis?: number;  // optional analog [-1..+1], -1 left, +1 right
   jumpHeld: boolean;
   jumpJustReleased: boolean;
   cameraYaw: number;
