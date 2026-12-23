@@ -1,0 +1,1413 @@
+import * as THREE from 'three';
+import type { GameTextures, MouseAnimState, WheelPhysicsState } from './types';
+
+export const WHEEL_RADIUS = 0.62;
+export const WHEEL_HALF_WIDTH = 0.24;
+export const WHEEL_BEVEL = 0.06;
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+interface ScarfSegment {
+  pivot: THREE.Group;
+  pitch: number;
+  yaw: number;
+  pitchVel: number;
+  yawVel: number;
+  restPitch: number;
+  restYaw: number;
+  length: number;
+}
+
+interface ScarfTail {
+  root: THREE.Group;
+  segments: ScarfSegment[];
+  phaseOffset: number;
+  spreadSign: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function damp(current: number, target: number, lambda: number, dt: number): number {
+  return lerp(current, target, 1 - Math.exp(-lambda * dt));
+}
+
+function easeOutQuad(t: number): number {
+  const c = clamp(t, 0, 1);
+  return 1 - (1 - c) * (1 - c);
+}
+
+/**
+ * Creates a rounded-bevel cylindrical tread using LatheGeometry with arc-length
+ * parameterized V coordinates so the brown SKYWHEEL rim band maps cleanly across
+ * the tread while golden cheese borders wrap smoothly over both beveled edges.
+ * Oriented so the rolling axle is local X and flat faces lie on ±X.
+ */
+function createCheeseWheelTreadGeometry(): THREE.LatheGeometry {
+  const radius = WHEEL_RADIUS;
+  const halfW = WHEEL_HALF_WIDTH;
+  const bevel = WHEEL_BEVEL;
+  const innerR = radius - bevel;
+  const flatHalfW = halfW - bevel;
+  const bevelSteps = 7;
+  const treadSteps = 4;
+  const crown = 0.006;
+
+  const pts: THREE.Vector2[] = [];
+
+  // Left bevel: quarter-circle from (-halfW, innerR) curving up to (-flatHalfW, radius)
+  for (let i = 0; i <= bevelSteps; i++) {
+    const a = (i / bevelSteps) * (Math.PI * 0.5);
+    const r = innerR + Math.sin(a) * bevel;
+    const y = -flatHalfW - Math.cos(a) * bevel;
+    pts.push(new THREE.Vector2(r, y));
+  }
+
+  // Center cylindrical tread with subtle smooth crown
+  for (let i = 1; i < treadSteps; i++) {
+    const t = i / treadSteps;
+    const y = lerp(-flatHalfW, flatHalfW, t);
+    const r = radius + Math.sin(t * Math.PI) * crown;
+    pts.push(new THREE.Vector2(r, y));
+  }
+
+  // Right bevel: from (+flatHalfW, radius) curving down to (+halfW, innerR)
+  for (let i = 0; i <= bevelSteps; i++) {
+    const a = (i / bevelSteps) * (Math.PI * 0.5);
+    const r = innerR + Math.cos(a) * bevel;
+    const y = flatHalfW + Math.sin(a) * bevel;
+    pts.push(new THREE.Vector2(r, y));
+  }
+
+  // Compute cumulative arc length along profile for distortion-free V UVs
+  const cumLen: number[] = [0];
+  let totalLen = 0;
+  for (let i = 1; i < pts.length; i++) {
+    totalLen += pts[i].distanceTo(pts[i - 1]);
+    cumLen.push(totalLen);
+  }
+
+  const radialSegments = 56;
+  const geo = new THREE.LatheGeometry(pts, radialSegments);
+
+  // Remap V to normalized arc length
+  const uvAttr = geo.attributes.uv;
+  const profileCount = pts.length;
+  for (let i = 0; i <= radialSegments; i++) {
+    for (let j = 0; j < profileCount; j++) {
+      const idx = i * profileCount + j;
+      const v = totalLen > 0 ? cumLen[j] / totalLen : j / (profileCount - 1);
+      uvAttr.setY(idx, v);
+    }
+  }
+  uvAttr.needsUpdate = true;
+
+  // Rotate lathe Y-axis onto local X-axis (proper rotation, preserves outward normals & non-mirrored UVs)
+  geo.rotateZ(-Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a gracefully tapered, curled 3D mouse tail mesh along a CatmullRomCurve3.
+ */
+function createTaperedTailGeometry(): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.0, 0.0, 0.0),
+    new THREE.Vector3(0.0, -0.02, 0.11),
+    new THREE.Vector3(0.02, 0.015, 0.22),
+    new THREE.Vector3(0.045, 0.09, 0.27),
+    new THREE.Vector3(0.025, 0.165, 0.235),
+    new THREE.Vector3(-0.01, 0.175, 0.185),
+  ]);
+
+  const tubularSegments = 28;
+  const radialSegments = 10;
+  const baseRadius = 0.031;
+  const tipRadius = 0.008;
+
+  const frames = curve.computeFrenetFrames(tubularSegments, false);
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const pt = new THREE.Vector3();
+  const nrm = new THREE.Vector3();
+  const vtx = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegments; i++) {
+    const u = i / tubularSegments;
+    curve.getPointAt(u, pt);
+    const N = frames.normals[i];
+    const B = frames.binormals[i];
+    const radius = lerp(baseRadius, tipRadius, Math.pow(u, 0.85));
+
+    for (let j = 0; j <= radialSegments; j++) {
+      const v = j / radialSegments;
+      const theta = v * Math.PI * 2;
+      const sin = Math.sin(theta);
+      const cos = -Math.cos(theta);
+
+      nrm.set(
+        cos * N.x + sin * B.x,
+        cos * N.y + sin * B.y,
+        cos * N.z + sin * B.z,
+      ).normalize();
+
+      vtx.copy(pt).addScaledVector(nrm, radius);
+      positions.push(vtx.x, vtx.y, vtx.z);
+      normals.push(nrm.x, nrm.y, nrm.z);
+      uvs.push(u, v);
+    }
+  }
+
+  for (let i = 1; i <= tubularSegments; i++) {
+    for (let j = 1; j <= radialSegments; j++) {
+      const a = (radialSegments + 1) * (i - 1) + (j - 1);
+      const b = (radialSegments + 1) * i + (j - 1);
+      const c = (radialSegments + 1) * i + j;
+      const d = (radialSegments + 1) * (i - 1) + j;
+      indices.push(a, b, d);
+      indices.push(b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Articulated white mouse riding a Swiss cheese wheel with squash-and-stretch,
+ * balance counter-lean, spring-damper striped scarf, and full animation state machine.
+ */
+export class MouseWheelCharacter {
+  readonly group: THREE.Group;
+
+  // Wheel hierarchy
+  private readonly chassisGroup: THREE.Group;
+  private readonly wheelSquashGroup: THREE.Group;
+  private readonly wheelSpinGroup: THREE.Group;
+  private readonly riderAnchor: THREE.Group;
+
+  // Mouse skeleton
+  private readonly mouseRoot: THREE.Group;
+  private readonly hipsGroup: THREE.Group;
+  private readonly torsoMeshGroup: THREE.Group;
+  private readonly headGroup: THREE.Group;
+  private readonly headGaugeAnchor: THREE.Object3D;
+  private readonly leftEarPivot: THREE.Group;
+  private readonly rightEarPivot: THREE.Group;
+  private readonly leftArmPivot: THREE.Group;
+  private readonly rightArmPivot: THREE.Group;
+  private readonly leftLegPivot: THREE.Group;
+  private readonly rightLegPivot: THREE.Group;
+  private readonly tailPivot: THREE.Group;
+  private readonly scarfCollarGroup: THREE.Group;
+  private readonly scarfTails: ScarfTail[] = [];
+
+  // Wipeout detachment container (child of this.group, tracks world-space offset)
+  private readonly wipeoutHolder: THREE.Group;
+
+  // Dynamic animation state
+  private squashOffset = 0; // positive = vertical stretch, negative = vertical squash
+  private squashVel = 0;
+  private anchorBottomBlend = 1;
+  private landingDip = 0;
+  private landingDipVel = 0;
+  private runCycle = 0;
+  private visualFacingYaw = 0;
+  private prevHeadingYaw = 0;
+  private yawRateSmoothed = 0;
+  private earTwitchTimer = 2.2;
+  private earTwitchDuration = 0;
+  private earTwitchSide = 1;
+  private prevChargeRatio = 0;
+  private prevAnimState: MouseAnimState = 'idle';
+
+  // Smoothed pose parameters
+  private poseHipsY = 0.22;
+  private poseHipsZ = 0;
+  private poseTorsoPitch = -0.04;
+  private poseTorsoRoll = 0;
+  private poseHeadPitch = 0.03;
+  private poseHeadYaw = 0;
+  private poseHeadRoll = 0;
+  private poseLeftArmX = 0.22;
+  private poseLeftArmZ = -0.42;
+  private poseRightArmX = 0.22;
+  private poseRightArmZ = 0.42;
+  private poseLeftLegX = 0;
+  private poseLeftLegZ = -0.06;
+  private poseRightLegX = 0;
+  private poseRightLegZ = 0.06;
+  private poseTailPitch = 0;
+  private poseTailYaw = 0;
+  private poseEarBack = 0;
+  private poseCounterLean = 0;
+
+  // Wipeout ballistic state (stored in world space so mouse decouples cleanly from wheel)
+  private wipeoutActive = false;
+  private readonly wipeoutWorldPos = new THREE.Vector3();
+  private readonly wipeoutVel = new THREE.Vector3();
+  private readonly wipeoutQuat = new THREE.Quaternion();
+  private readonly wipeoutAngVel = new THREE.Vector3();
+
+  // Scratch math objects (zero allocations per frame)
+  private readonly lastValidForward = new THREE.Vector3(0, 0, -1);
+  private readonly tmpBodyQuat = new THREE.Quaternion();
+  private readonly tmpChassisQuat = new THREE.Quaternion();
+  private readonly tmpChassisInv = new THREE.Quaternion();
+  private readonly tmpSpinQuat = new THREE.Quaternion();
+  private readonly tmpAxle = new THREE.Vector3();
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3();
+  private readonly tmpBack = new THREE.Vector3();
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpVecA = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
+  private readonly tmpQuatA = new THREE.Quaternion();
+  private readonly tmpQuatB = new THREE.Quaternion();
+
+  constructor(textures: GameTextures) {
+    this.group = new THREE.Group();
+    this.group.name = 'MouseWheelCharacter';
+
+    this.chassisGroup = new THREE.Group();
+    this.chassisGroup.name = 'WheelChassis';
+    this.group.add(this.chassisGroup);
+
+    this.wheelSquashGroup = new THREE.Group();
+    this.wheelSquashGroup.name = 'WheelSquash';
+    this.chassisGroup.add(this.wheelSquashGroup);
+
+    this.wheelSpinGroup = new THREE.Group();
+    this.wheelSpinGroup.name = 'WheelSpin';
+    this.wheelSquashGroup.add(this.wheelSpinGroup);
+
+    this.riderAnchor = new THREE.Group();
+    this.riderAnchor.name = 'RiderAnchor';
+    this.riderAnchor.position.set(0, WHEEL_RADIUS, 0);
+    this.chassisGroup.add(this.riderAnchor);
+
+    this.wipeoutHolder = new THREE.Group();
+    this.wipeoutHolder.name = 'WipeoutHolder';
+    this.group.add(this.wipeoutHolder);
+
+    // 1. Build the Swiss Cheese Wheel mesh
+    this.buildCheeseWheel(textures);
+
+    // 2. Build the Articulated White Mouse rig + Striped Scarf
+    this.mouseRoot = new THREE.Group();
+    this.mouseRoot.name = 'MouseRoot';
+    this.riderAnchor.add(this.mouseRoot);
+
+    this.hipsGroup = new THREE.Group();
+    this.hipsGroup.name = 'MouseHips';
+    this.hipsGroup.position.set(0, 0.22, 0);
+    this.mouseRoot.add(this.hipsGroup);
+
+    this.torsoMeshGroup = new THREE.Group();
+    this.hipsGroup.add(this.torsoMeshGroup);
+
+    this.headGroup = new THREE.Group();
+    this.headGroup.name = 'MouseHead';
+    this.headGroup.position.set(0, 0.245, -0.025);
+    this.hipsGroup.add(this.headGroup);
+
+    this.headGaugeAnchor = new THREE.Object3D();
+    this.headGaugeAnchor.name = 'MouseHeadGaugeAnchor';
+    this.headGaugeAnchor.position.set(0, 0.08, 0);
+    this.headGroup.add(this.headGaugeAnchor);
+
+    this.leftEarPivot = new THREE.Group();
+    this.rightEarPivot = new THREE.Group();
+    this.leftArmPivot = new THREE.Group();
+    this.rightArmPivot = new THREE.Group();
+    this.leftLegPivot = new THREE.Group();
+    this.rightLegPivot = new THREE.Group();
+    this.tailPivot = new THREE.Group();
+    this.scarfCollarGroup = new THREE.Group();
+
+    this.buildMouseRig(textures);
+
+    // Enable shadows across all wheel & mouse meshes
+    this.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+
+    this.reset();
+  }
+
+  private buildCheeseWheel(textures: GameTextures): void {
+    const treadGeo = createCheeseWheelTreadGeometry();
+    const treadMat = new THREE.MeshStandardMaterial({
+      map: textures.cheeseRimMap,
+      roughness: 0.56,
+      metalness: 0.03,
+      emissive: new THREE.Color(0x1f1100),
+      emissiveIntensity: 0.1,
+    });
+    const treadMesh = new THREE.Mesh(treadGeo, treadMat);
+    treadMesh.name = 'CheeseWheelTread';
+    this.wheelSpinGroup.add(treadMesh);
+
+    const capRadius = WHEEL_RADIUS - WHEEL_BEVEL + 0.002;
+    const capGeo = new THREE.CircleGeometry(capRadius, 56);
+    const capMat = new THREE.MeshStandardMaterial({
+      map: textures.cheeseSideMap,
+      bumpMap: textures.cheeseSideBump,
+      bumpScale: 0.038,
+      roughness: 0.48,
+      metalness: 0.02,
+      emissive: new THREE.Color(0x241500),
+      emissiveIntensity: 0.12,
+    });
+
+    const rightCap = new THREE.Mesh(capGeo, capMat);
+    rightCap.name = 'CheeseWheelCapRight';
+    rightCap.rotation.y = Math.PI * 0.5;
+    rightCap.position.x = WHEEL_HALF_WIDTH;
+    this.wheelSpinGroup.add(rightCap);
+
+    const leftCap = new THREE.Mesh(capGeo, capMat);
+    leftCap.name = 'CheeseWheelCapLeft';
+    leftCap.rotation.y = -Math.PI * 0.5;
+    leftCap.position.x = -WHEEL_HALF_WIDTH;
+    this.wheelSpinGroup.add(leftCap);
+  }
+
+  private buildMouseRig(textures: GameTextures): void {
+    // Soft warm matte-white plush fur material
+    const furMat = new THREE.MeshStandardMaterial({
+      color: 0xfbf8f3,
+      roughness: 0.76,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x1a1510),
+      emissiveIntensity: 0.08,
+    });
+
+    // Soft pastel-pink for inner ears & nose
+    const pastelPinkMat = new THREE.MeshStandardMaterial({
+      color: 0xf9b8c8,
+      roughness: 0.58,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x280d14),
+      emissiveIntensity: 0.1,
+    });
+
+    // Slightly richer glossy pink for nose, paws, feet
+    const glossyPinkMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf49bb2,
+      roughness: 0.28,
+      metalness: 0.02,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.24,
+      emissive: new THREE.Color(0x2b0b15),
+      emissiveIntensity: 0.14,
+    });
+
+    // Glossy translucent-look pink tail material
+    const tailPinkMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf59ab4,
+      roughness: 0.2,
+      metalness: 0.02,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.15,
+      sheen: 0.45,
+      sheenColor: new THREE.Color(0xffd6e2),
+      emissive: new THREE.Color(0x3a0f1d),
+      emissiveIntensity: 0.2,
+    });
+
+    // Glossy dark bead eye material
+    const eyeMat = new THREE.MeshPhysicalMaterial({
+      color: 0x110c0f,
+      roughness: 0.07,
+      metalness: 0.12,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    });
+
+    const catchlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+    const whiskerMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3533,
+      roughness: 0.55,
+      metalness: 0.05,
+    });
+
+    // --- Torso (chubby pear-shaped white body) ---
+    const mainBodyGeo = new THREE.SphereGeometry(0.175, 24, 20);
+    const mainBody = new THREE.Mesh(mainBodyGeo, furMat);
+    mainBody.scale.set(0.95, 1.14, 1.0);
+    mainBody.position.set(0, 0.025, 0.005);
+    this.torsoMeshGroup.add(mainBody);
+
+    const bellyGeo = new THREE.SphereGeometry(0.158, 22, 18);
+    const belly = new THREE.Mesh(bellyGeo, furMat);
+    belly.scale.set(1.04, 0.88, 1.06);
+    belly.position.set(0, -0.052, 0.018);
+    this.torsoMeshGroup.add(belly);
+
+    // Subtle chest puff
+    const chestGeo = new THREE.SphereGeometry(0.115, 18, 14);
+    const chest = new THREE.Mesh(chestGeo, furMat);
+    chest.scale.set(1.02, 0.92, 0.85);
+    chest.position.set(0, 0.055, -0.082);
+    this.torsoMeshGroup.add(chest);
+
+    // --- Head (pear-shaped cranium + soft cheeks + tapered snout) ---
+    const craniumGeo = new THREE.SphereGeometry(0.148, 24, 20);
+    const cranium = new THREE.Mesh(craniumGeo, furMat);
+    cranium.scale.set(1.05, 0.95, 1.02);
+    this.headGroup.add(cranium);
+
+    const cheekGeo = new THREE.SphereGeometry(0.082, 16, 14);
+    for (const sign of [-1, 1]) {
+      const cheek = new THREE.Mesh(cheekGeo, furMat);
+      cheek.position.set(sign * 0.078, -0.032, -0.062);
+      cheek.scale.set(1.02, 0.86, 0.95);
+      this.headGroup.add(cheek);
+    }
+
+    const snoutGeo = new THREE.SphereGeometry(0.092, 18, 16);
+    const snout = new THREE.Mesh(snoutGeo, furMat);
+    snout.scale.set(0.88, 0.74, 1.24);
+    snout.position.set(0, -0.028, -0.105);
+    this.headGroup.add(snout);
+
+    // Cute pink button nose
+    const noseGeo = new THREE.SphereGeometry(0.031, 14, 12);
+    const nose = new THREE.Mesh(noseGeo, glossyPinkMat);
+    nose.scale.set(1.18, 0.86, 0.95);
+    nose.position.set(0, -0.016, -0.214);
+    this.headGroup.add(nose);
+
+    // Glossy dark bead eyes + dual white catchlights
+    const eyeGeo = new THREE.SphereGeometry(0.031, 16, 14);
+    const catchBigGeo = new THREE.SphereGeometry(0.0105, 10, 8);
+    const catchSmallGeo = new THREE.SphereGeometry(0.0052, 8, 6);
+
+    for (const sign of [-1, 1]) {
+      const eyeHolder = new THREE.Group();
+      eyeHolder.position.set(sign * 0.068, 0.026, -0.122);
+      this.headGroup.add(eyeHolder);
+
+      const eyeBall = new THREE.Mesh(eyeGeo, eyeMat);
+      eyeBall.scale.set(0.95, 1.06, 0.95);
+      eyeHolder.add(eyeBall);
+
+      const catchBig = new THREE.Mesh(catchBigGeo, catchlightMat);
+      catchBig.position.set(sign * 0.007, 0.011, -0.024);
+      eyeHolder.add(catchBig);
+
+      const catchSmall = new THREE.Mesh(catchSmallGeo, catchlightMat);
+      catchSmall.position.set(-sign * 0.007, -0.008, -0.025);
+      eyeHolder.add(catchSmall);
+    }
+
+    // Thin whiskers on both cheeks (3 per side)
+    const whiskerGeo = new THREE.CylinderGeometry(0.0018, 0.0036, 0.135, 6);
+    whiskerGeo.rotateZ(Math.PI * 0.5); // align along X
+    const whiskerAngles = [
+      { yOff: 0.006, zRot: 0.14, yRot: -0.24 },
+      { yOff: -0.003, zRot: 0.0, yRot: -0.18 },
+      { yOff: -0.012, zRot: -0.16, yRot: -0.12 },
+    ];
+    for (const sign of [-1, 1]) {
+      for (const w of whiskerAngles) {
+        const whisker = new THREE.Mesh(whiskerGeo, whiskerMat);
+        whisker.position.set(sign * 0.125, -0.03 + w.yOff, -0.145);
+        whisker.rotation.set(0, sign * w.yRot, sign * w.zRot);
+        this.headGroup.add(whisker);
+      }
+    }
+
+    // Big round white ears with pastel-pink inner ear cups
+    const buildEar = (pivot: THREE.Group, sign: number): void => {
+      pivot.position.set(sign * 0.118, 0.112, 0.012);
+      pivot.rotation.set(-0.08, -sign * 0.28, -sign * 0.24);
+      this.headGroup.add(pivot);
+
+      const outerGeo = new THREE.SphereGeometry(0.112, 20, 16);
+      const outer = new THREE.Mesh(outerGeo, furMat);
+      outer.scale.set(1.0, 1.05, 0.34);
+      outer.position.set(sign * 0.025, 0.045, 0);
+      pivot.add(outer);
+
+      const innerGeo = new THREE.SphereGeometry(0.078, 18, 14);
+      const inner = new THREE.Mesh(innerGeo, pastelPinkMat);
+      inner.scale.set(1.0, 1.04, 0.26);
+      inner.position.set(sign * 0.025, 0.045, -0.024);
+      pivot.add(inner);
+    };
+    buildEar(this.leftEarPivot, -1);
+    buildEar(this.rightEarPivot, 1);
+
+    // --- Articulated Stubby Arms + Little Pink Paws ---
+    const armGeo = new THREE.CapsuleGeometry(0.041, 0.078, 8, 12);
+    const pawGeo = new THREE.SphereGeometry(0.04, 12, 10);
+
+    const buildArm = (pivot: THREE.Group, sign: number): void => {
+      pivot.position.set(sign * 0.148, 0.068, -0.022);
+      this.hipsGroup.add(pivot);
+
+      const upper = new THREE.Mesh(armGeo, furMat);
+      upper.position.set(sign * 0.016, -0.052, -0.018);
+      upper.rotation.set(0.25, 0, sign * 0.24);
+      pivot.add(upper);
+
+      const paw = new THREE.Mesh(pawGeo, glossyPinkMat);
+      paw.scale.set(0.96, 0.78, 1.18);
+      paw.position.set(sign * 0.032, -0.112, -0.042);
+      pivot.add(paw);
+    };
+    buildArm(this.leftArmPivot, -1);
+    buildArm(this.rightArmPivot, 1);
+
+    // --- Articulated Legs + Little Pink Feet ---
+    const thighGeo = new THREE.CapsuleGeometry(0.048, 0.056, 8, 12);
+    const footGeo = new THREE.SphereGeometry(0.052, 14, 12);
+
+    const buildLeg = (pivot: THREE.Group, sign: number): void => {
+      pivot.position.set(sign * 0.088, -0.108, 0.005);
+      this.hipsGroup.add(pivot);
+
+      const thigh = new THREE.Mesh(thighGeo, furMat);
+      thigh.position.set(0, -0.036, 0.0);
+      pivot.add(thigh);
+
+      const foot = new THREE.Mesh(footGeo, glossyPinkMat);
+      foot.scale.set(0.92, 0.52, 1.58);
+      foot.position.set(sign * 0.008, -0.085, -0.032);
+      pivot.add(foot);
+    };
+    buildLeg(this.leftLegPivot, -1);
+    buildLeg(this.rightLegPivot, 1);
+
+    // --- Curled Glossy Translucent-Pink Tail ---
+    this.tailPivot.position.set(0, -0.082, 0.148);
+    this.hipsGroup.add(this.tailPivot);
+
+    const tailGeo = createTaperedTailGeometry();
+    const tailMesh = new THREE.Mesh(tailGeo, tailPinkMat);
+    tailMesh.name = 'MouseTail';
+    this.tailPivot.add(tailMesh);
+
+    // --- Red-and-White Striped Knitted Scarf ---
+    this.buildScarf(textures);
+  }
+
+  private buildScarf(textures: GameTextures): void {
+    this.scarfCollarGroup.position.set(0, 0.148, -0.012);
+    this.hipsGroup.add(this.scarfCollarGroup);
+
+    // Knit collar ring using stripeRedWhiteMap with custom scaled UVs (does NOT mutate shared texture!)
+    const collarGeo = new THREE.TorusGeometry(0.136, 0.044, 14, 32);
+    collarGeo.rotateX(Math.PI * 0.5);
+    const collarUv = collarGeo.attributes.uv;
+    for (let i = 0; i < collarUv.count; i++) {
+      collarUv.setXY(i, collarUv.getX(i) * 3.0, collarUv.getY(i) * 1.0);
+    }
+    collarUv.needsUpdate = true;
+
+    const collarMat = new THREE.MeshStandardMaterial({
+      map: textures.stripeRedWhiteMap,
+      roughness: 0.84,
+      metalness: 0.0,
+    });
+    const collarMesh = new THREE.Mesh(collarGeo, collarMat);
+    collarMesh.scale.set(1.04, 0.88, 1.06);
+    this.scarfCollarGroup.add(collarMesh);
+
+    const knitRedMat = new THREE.MeshStandardMaterial({
+      color: 0xd62839,
+      roughness: 0.84,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x220407),
+      emissiveIntensity: 0.12,
+    });
+
+    const knitWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xfbf7f0,
+      roughness: 0.86,
+      metalness: 0.0,
+    });
+
+    // Cozy scarf knot at back-right of neck
+    const knotGeo = new THREE.SphereGeometry(0.05, 14, 12);
+    const knot = new THREE.Mesh(knotGeo, knitRedMat);
+    knot.scale.set(1.15, 0.9, 0.95);
+    knot.position.set(0.042, -0.012, 0.132);
+    this.scarfCollarGroup.add(knot);
+
+    // Two articulated red-and-white striped trailing scarf tails
+    const tailSpecs = [
+      {
+        origin: new THREE.Vector3(0.056, -0.018, 0.148),
+        segCount: 5,
+        segLen: 0.088,
+        width: 0.082,
+        thickness: 0.022,
+        restPitch: 0.42,
+        restYaw: 0.18,
+        phaseOffset: 0.0,
+        spreadSign: 1,
+      },
+      {
+        origin: new THREE.Vector3(0.015, -0.024, 0.152),
+        segCount: 4,
+        segLen: 0.084,
+        width: 0.072,
+        thickness: 0.02,
+        restPitch: 0.56,
+        restYaw: -0.22,
+        phaseOffset: 1.85,
+        spreadSign: -1,
+      },
+    ];
+
+    const fringeGeo = new THREE.CylinderGeometry(0.005, 0.004, 0.036, 6);
+    fringeGeo.rotateX(Math.PI * 0.5);
+
+    for (const spec of tailSpecs) {
+      const root = new THREE.Group();
+      root.position.copy(spec.origin);
+      this.scarfCollarGroup.add(root);
+
+      const segments: ScarfSegment[] = [];
+      let parent: THREE.Group = root;
+
+      for (let i = 0; i < spec.segCount; i++) {
+        const segPivot = new THREE.Group();
+        if (i > 0) {
+          segPivot.position.set(0, 0, spec.segLen * 0.92);
+        }
+        parent.add(segPivot);
+
+        const taper = 1 + i * 0.04;
+        const segGeo = new THREE.BoxGeometry(
+          spec.width * taper,
+          spec.thickness,
+          spec.segLen,
+        );
+        const mat = i % 2 === 0 ? knitRedMat : knitWhiteMat;
+        const mesh = new THREE.Mesh(segGeo, mat);
+        mesh.position.set(0, 0, spec.segLen * 0.5);
+        segPivot.add(mesh);
+
+        // Rounded knitted side trim capsules on segment for plush silhouette
+        const edgeGeo = new THREE.CapsuleGeometry(
+          spec.thickness * 0.48,
+          spec.segLen * 0.72,
+          4,
+          6,
+        );
+        edgeGeo.rotateX(Math.PI * 0.5);
+        for (const s of [-1, 1]) {
+          const edge = new THREE.Mesh(edgeGeo, mat);
+          edge.position.set(s * spec.width * taper * 0.48, 0, spec.segLen * 0.5);
+          segPivot.add(edge);
+        }
+
+        // Cute white knitted fringe tassels on the final segment
+        if (i === spec.segCount - 1) {
+          for (let f = -1; f <= 1; f++) {
+            const fringe = new THREE.Mesh(fringeGeo, knitWhiteMat);
+            fringe.position.set(
+              f * spec.width * 0.32,
+              0,
+              spec.segLen + 0.016,
+            );
+            segPivot.add(fringe);
+          }
+        }
+
+        const segRestPitch = i === 0 ? spec.restPitch : 0.14;
+        const segRestYaw = i === 0 ? spec.restYaw : spec.spreadSign * 0.04;
+        segPivot.rotation.set(segRestPitch, segRestYaw, 0);
+
+        segments.push({
+          pivot: segPivot,
+          pitch: segRestPitch,
+          yaw: segRestYaw,
+          pitchVel: 0,
+          yawVel: 0,
+          restPitch: segRestPitch,
+          restYaw: segRestYaw,
+          length: spec.segLen,
+        });
+
+        parent = segPivot;
+      }
+
+      this.scarfTails.push({
+        root,
+        segments,
+        phaseOffset: spec.phaseOffset,
+        spreadSign: spec.spreadSign,
+      });
+    }
+  }
+
+  /**
+   * Returns the world-space position of the mouse's head (used to project
+   * the radial jump charge gauge right beside the mouse).
+   */
+  getMouseHeadWorldPos(target?: THREE.Vector3): THREE.Vector3 {
+    const out = target ?? new THREE.Vector3();
+    this.headGaugeAnchor.updateWorldMatrix(true, false);
+    this.headGaugeAnchor.getWorldPosition(out);
+    return out;
+  }
+
+  /**
+   * Resets all dynamic springs, scarf motion, wheel squash, and wipeout detachment.
+   */
+  reset(): void {
+    this.resetWipeoutState();
+
+    this.squashOffset = 0;
+    this.squashVel = 0;
+    this.anchorBottomBlend = 1;
+    this.landingDip = 0;
+    this.landingDipVel = 0;
+    this.runCycle = 0;
+    this.visualFacingYaw = 0;
+    this.prevHeadingYaw = 0;
+    this.yawRateSmoothed = 0;
+    this.earTwitchTimer = 2.0;
+    this.earTwitchDuration = 0;
+    this.prevChargeRatio = 0;
+    this.prevAnimState = 'idle';
+    this.lastValidForward.set(0, 0, -1);
+
+    this.poseHipsY = 0.22;
+    this.poseHipsZ = 0;
+    this.poseTorsoPitch = -0.04;
+    this.poseTorsoRoll = 0;
+    this.poseHeadPitch = 0.03;
+    this.poseHeadYaw = 0;
+    this.poseHeadRoll = 0;
+    this.poseLeftArmX = 0.22;
+    this.poseLeftArmZ = -0.42;
+    this.poseRightArmX = 0.22;
+    this.poseRightArmZ = 0.42;
+    this.poseLeftLegX = 0;
+    this.poseLeftLegZ = -0.06;
+    this.poseRightLegX = 0;
+    this.poseRightLegZ = 0.06;
+    this.poseTailPitch = 0;
+    this.poseTailYaw = 0;
+    this.poseEarBack = 0;
+    this.poseCounterLean = 0;
+
+    this.wheelSquashGroup.position.set(0, 0, 0);
+    this.wheelSquashGroup.scale.set(1, 1, 1);
+    this.riderAnchor.position.set(0, WHEEL_RADIUS, 0);
+    this.mouseRoot.position.set(0, 0, 0);
+    this.mouseRoot.rotation.set(0, 0, 0);
+    this.mouseRoot.scale.set(1, 1, 1);
+
+    for (const tail of this.scarfTails) {
+      for (const seg of tail.segments) {
+        seg.pitch = seg.restPitch;
+        seg.yaw = seg.restYaw;
+        seg.pitchVel = 0;
+        seg.yawVel = 0;
+        seg.pivot.rotation.set(seg.pitch, seg.yaw, 0);
+      }
+    }
+  }
+
+  private resetWipeoutState(): void {
+    if (this.wipeoutActive) {
+      this.wipeoutActive = false;
+      this.riderAnchor.add(this.mouseRoot);
+      this.mouseRoot.position.set(0, 0, 0);
+      this.mouseRoot.rotation.set(0, this.visualFacingYaw, 0);
+      this.mouseRoot.scale.set(1, 1, 1);
+    }
+    this.wipeoutHolder.position.set(0, 0, 0);
+    this.wipeoutHolder.quaternion.identity();
+  }
+
+  /**
+   * Updates wheel orientation, squash-and-stretch, mouse animation state machine,
+   * wipeout physics, and dynamic striped scarf simulation.
+   */
+  update(dt: number, elapsed: number, state: WheelPhysicsState): void {
+    const safeDt = clamp(dt, 0.0001, 0.05);
+
+    // 1. Place character root at physics wheel center
+    this.group.position.set(state.position.x, state.position.y, state.position.z);
+
+    // 2. Decompose physics rigid-body quaternion into non-spinning chassis + pure local-X spin
+    this.tmpBodyQuat.set(
+      state.quaternion.x,
+      state.quaternion.y,
+      state.quaternion.z,
+      state.quaternion.w,
+    ).normalize();
+
+    this.tmpAxle.set(1, 0, 0).applyQuaternion(this.tmpBodyQuat).normalize();
+    this.tmpForward.crossVectors(WORLD_UP, this.tmpAxle);
+
+    if (this.tmpForward.lengthSq() > 1e-4) {
+      this.tmpForward.normalize();
+      this.lastValidForward.copy(this.tmpForward);
+    } else {
+      // Wheel lying flat on its side: project cached forward perpendicular to axle
+      this.tmpForward
+        .copy(this.lastValidForward)
+        .addScaledVector(this.tmpAxle, -this.lastValidForward.dot(this.tmpAxle));
+      if (this.tmpForward.lengthSq() > 1e-6) {
+        this.tmpForward.normalize();
+      } else {
+        this.tmpForward.set(
+          -Math.sin(state.headingYaw),
+          0,
+          -Math.cos(state.headingYaw),
+        );
+      }
+    }
+
+    // Orthonormal right-handed basis: X = axle, Z = -forward, Y = Z × X (always points upward-ish)
+    this.tmpBack.copy(this.tmpForward).negate();
+    this.tmpUp.crossVectors(this.tmpBack, this.tmpAxle).normalize();
+    this.tmpMat4.makeBasis(this.tmpAxle, this.tmpUp, this.tmpBack);
+    this.tmpChassisQuat.setFromRotationMatrix(this.tmpMat4);
+
+    this.chassisGroup.quaternion.copy(this.tmpChassisQuat);
+
+    // Pure spin quaternion relative to chassis: Q_chassis * Q_spin == Q_body
+    this.tmpChassisInv.copy(this.tmpChassisQuat).invert();
+    this.tmpSpinQuat.copy(this.tmpChassisInv).multiply(this.tmpBodyQuat);
+    this.wheelSpinGroup.quaternion.copy(this.tmpSpinQuat);
+
+    // 3. Wheel squash-and-stretch (jump charge compression, hop stretch, landing impact)
+    this.updateWheelSquash(safeDt, state);
+
+    // 4. Track angular yaw rate for scarf centrifugal whip
+    let dYaw = state.headingYaw - this.prevHeadingYaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const rawYawRate = dYaw / safeDt;
+    this.yawRateSmoothed = damp(this.yawRateSmoothed, clamp(rawYawRate, -8, 8), 10, safeDt);
+    this.prevHeadingYaw = state.headingYaw;
+
+    // 5. Handle wipeout detachment or recovery
+    const isWipeout = state.animState === 'wipeout' || state.isWipedOut;
+    if (isWipeout) {
+      if (!this.wipeoutActive) {
+        this.beginWipeout(state);
+      }
+      this.updateWipeout(safeDt, elapsed, state);
+    } else {
+      if (this.wipeoutActive) {
+        this.resetWipeoutState();
+      }
+      this.updateMouseRiding(safeDt, elapsed, state);
+    }
+
+    // 6. Update dynamic spring-damper scarf tails
+    this.updateScarf(safeDt, elapsed, state);
+
+    this.prevChargeRatio = state.chargeRatio;
+    this.prevAnimState = state.animState;
+  }
+
+  private updateWheelSquash(dt: number, state: WheelPhysicsState): void {
+    const isWipeout = state.animState === 'wipeout' || state.isWipedOut;
+
+    // Kick vertical stretch on hop launch
+    if (state.justHopped) {
+      this.squashVel += 3.2 + this.prevChargeRatio * 2.4;
+      this.landingDipVel -= 1.2;
+    }
+
+    // Kick vertical squash on landing impact (landingImpact is vertical speed in m/s, ~0.7..12)
+    if (state.landingImpact > 0.5) {
+      const impact = clamp((state.landingImpact - 0.5) / 8.0, 0.12, 1.35);
+      this.squashVel -= 3.0 * impact;
+      this.landingDipVel -= 2.2 * impact;
+    }
+
+    // Target squash from jump charge (wheel compresses softly under the crouching mouse)
+    const chargeTarget =
+      !isWipeout && state.chargeRatio > 0
+        ? -0.2 * easeOutQuad(state.chargeRatio)
+        : 0;
+
+    // Damped harmonic spring for juicy elastic wheel bounce
+    const stiffness = 175;
+    const damping = 13.5;
+    const accel = (chargeTarget - this.squashOffset) * stiffness - this.squashVel * damping;
+    this.squashVel += accel * dt;
+    this.squashOffset = clamp(this.squashOffset + this.squashVel * dt, -0.26, 0.24);
+
+    // Mouse knee absorption spring on landing
+    const dipAccel = -this.landingDip * 120 - this.landingDipVel * 12;
+    this.landingDipVel += dipAccel * dt;
+    this.landingDip = clamp(this.landingDip + this.landingDipVel * dt, -0.1, 0.06);
+
+    // Anchor squash at bottom of wheel when grounded, center when airborne
+    const targetAnchor = state.grounded && !isWipeout ? 1 : 0;
+    this.anchorBottomBlend = damp(this.anchorBottomBlend, targetAnchor, 16, dt);
+
+    const sY = isWipeout ? 1 : 1 + this.squashOffset;
+    const sXZ = isWipeout ? 1 : 1 / Math.sqrt(Math.max(0.5, sY));
+
+    this.wheelSquashGroup.scale.set(sXZ, sY, sXZ);
+    this.wheelSquashGroup.position.y = -WHEEL_RADIUS * (1 - sY) * this.anchorBottomBlend;
+
+    // Keep riderAnchor seated cleanly on top of the squashed/stretched cheese rim
+    this.riderAnchor.position.y = this.wheelSquashGroup.position.y + WHEEL_RADIUS * sY;
+  }
+
+  private updateMouseRiding(dt: number, elapsed: number, state: WheelPhysicsState): void {
+    const anim = state.animState;
+    const speedAbs = Math.abs(state.forwardSpeed);
+    const charge = clamp(state.chargeRatio, 0, 1);
+
+    // Smooth facing yaw: mouseFacing = +1 -> 0 rad (-Z), -1 -> PI rad (+Z)
+    const targetFacingYaw = ((1 - clamp(state.mouseFacing, -1, 1)) * 0.5) * Math.PI;
+    this.visualFacingYaw = damp(this.visualFacingYaw, targetFacingYaw, 22, dt);
+
+    // Counter-lean against wheel lateral tilt so mouse stays upright-ish atop the rim
+    const chassisTiltRad = Math.asin(clamp(this.tmpAxle.y, -1, 1));
+    const effectiveTilt = Math.abs(chassisTiltRad) > 0.001 ? chassisTiltRad : state.lateralTiltRad;
+    const targetCounterLean = clamp(-effectiveTilt * 0.62, -0.68, 0.68);
+    this.poseCounterLean = damp(this.poseCounterLean, targetCounterLean, 16, dt);
+
+    // Advance scurry cycle in sync with wheel rolling speed
+    if (anim === 'runForward' || anim === 'runReverse') {
+      const cycleRate = 5.5 + speedAbs * 2.45;
+      this.runCycle += dt * cycleRate;
+    } else if (anim === 'turnAround') {
+      this.runCycle += dt * 11.0;
+    } else {
+      // Gently decay phase cadence
+      this.runCycle += dt * 1.4;
+    }
+
+    // Ear twitch timer
+    this.earTwitchTimer -= dt;
+    if (this.earTwitchTimer <= 0) {
+      this.earTwitchTimer = 2.6 + ((Math.sin(elapsed * 13.7) + 1) * 0.5) * 2.8;
+      this.earTwitchDuration = 0.24;
+      this.earTwitchSide = this.earTwitchSide > 0 ? -1 : 1;
+    }
+    if (this.earTwitchDuration > 0) {
+      this.earTwitchDuration = Math.max(0, this.earTwitchDuration - dt);
+    }
+    const earTwitchPulse =
+      this.earTwitchDuration > 0
+        ? Math.sin((this.earTwitchDuration / 0.24) * Math.PI * 2) * 0.26
+        : 0;
+
+    // Target pose variables (defaults = idle; note right-hand rule:
+    // negative X tilts torso forward toward -Z; positive X tilts head up & swings limbs forward;
+    // negative Z spreads left limb outward (-X); positive Z spreads right limb outward (+X))
+    let tgtHipsY = 0.22 + Math.sin(elapsed * 3.1) * 0.008;
+    let tgtHipsZ = 0.0;
+    let tgtTorsoPitch = -0.05 - Math.sin(elapsed * 3.1) * 0.015;
+    let tgtTorsoRoll = -effectiveTilt * 0.25;
+    let tgtHeadPitch = 0.03;
+    let tgtHeadYaw = Math.sin(elapsed * 1.15) * 0.1;
+    let tgtHeadRoll = -effectiveTilt * 0.18;
+
+    // Balance arms react subtly to lateral tilt like a tightrope walker
+    const tiltArmComp = clamp(effectiveTilt * 0.85, -0.55, 0.55);
+    let tgtLeftArmX = 0.22;
+    let tgtLeftArmZ = -0.42 - Math.max(0, tiltArmComp) * 0.65;
+    let tgtRightArmX = 0.22;
+    let tgtRightArmZ = 0.42 - Math.min(0, tiltArmComp) * 0.65;
+
+    let tgtLeftLegX = 0.0;
+    let tgtLeftLegZ = -0.06;
+    let tgtRightLegX = 0.0;
+    let tgtRightLegZ = 0.06;
+
+    let tgtTailPitch = 0.05 + Math.sin(elapsed * 2.8) * 0.06;
+    let tgtTailYaw = Math.sin(elapsed * 2.1) * 0.16 - this.yawRateSmoothed * 0.08;
+    let tgtEarBack = 0.0;
+
+    let bodyQuiverX = 0;
+    let bodyQuiverY = 0;
+    let breathScaleY = 1 + Math.sin(elapsed * 3.1) * 0.022;
+    let breathScaleXZ = 1 / Math.sqrt(breathScaleY);
+
+    switch (anim) {
+      case 'idle': {
+        // Subtle weight shift when balanced
+        tgtHipsY += this.landingDip;
+        break;
+      }
+
+      case 'runForward':
+      case 'runReverse': {
+        const strideSin = Math.sin(this.runCycle);
+        const strideCos = Math.cos(this.runCycle);
+        const runEnergy = clamp(0.35 + speedAbs / 11.0, 0.35, 1.15);
+
+        tgtHipsY = 0.225 + Math.abs(strideSin) * 0.03 * runEnergy + this.landingDip;
+        tgtHipsZ = -0.025 * runEnergy;
+        tgtTorsoPitch = -(0.16 + 0.14 * runEnergy + Math.abs(strideCos) * 0.04);
+        tgtTorsoRoll = strideSin * 0.07 * runEnergy - effectiveTilt * 0.22;
+
+        // Crane head up to look ahead despite forward torso lean
+        tgtHeadPitch = -tgtTorsoPitch * 0.72;
+        tgtHeadYaw = clamp(this.yawRateSmoothed * 0.12, -0.35, 0.35);
+        tgtHeadRoll = -tgtTorsoRoll * 0.5;
+
+        // Fast scurrying legs + energetic counter-swinging arms
+        tgtLeftLegX = strideSin * 0.82 * runEnergy;
+        tgtRightLegX = -strideSin * 0.82 * runEnergy;
+        tgtLeftLegZ = -0.08;
+        tgtRightLegZ = 0.08;
+
+        tgtLeftArmX = -strideSin * 0.72 * runEnergy + 0.28;
+        tgtRightArmX = strideSin * 0.72 * runEnergy + 0.28;
+        tgtLeftArmZ = -0.48 - Math.max(0, tiltArmComp) * 0.7;
+        tgtRightArmZ = 0.48 - Math.min(0, tiltArmComp) * 0.7;
+
+        tgtTailPitch = -0.18 - 0.12 * runEnergy + strideCos * 0.08;
+        tgtTailYaw = strideSin * 0.16 - this.yawRateSmoothed * 0.12;
+        tgtEarBack = 0.12 * runEnergy + Math.abs(strideSin) * 0.06;
+
+        breathScaleY = 1 + Math.abs(strideSin) * 0.035;
+        breathScaleXZ = 1 / Math.sqrt(breathScaleY);
+        break;
+      }
+
+      case 'turnAround': {
+        // Quick dramatic spin-around hop on top of the wheel!
+        const spinProgress = Math.sin(clamp(this.visualFacingYaw / Math.PI, 0, 1) * Math.PI);
+        tgtHipsY = 0.255 + spinProgress * 0.055;
+        tgtTorsoPitch = -0.06;
+        tgtTorsoRoll = 0.22 * spinProgress;
+        tgtHeadPitch = 0.06;
+        tgtHeadYaw = 0.35 * spinProgress;
+
+        // Arms flared wide like a figure-skating mouse
+        tgtLeftArmX = 0.15;
+        tgtRightArmX = 0.15;
+        tgtLeftArmZ = -1.25;
+        tgtRightArmZ = 1.25;
+
+        // Quick tippy-toe scurry steps
+        const step = Math.sin(this.runCycle);
+        tgtLeftLegX = step * 0.55;
+        tgtRightLegX = -step * 0.55;
+        tgtLeftLegZ = -0.08;
+        tgtRightLegZ = 0.08;
+        tgtTailPitch = -0.22;
+        tgtTailYaw = 0.55 * spinProgress;
+        tgtEarBack = -0.1;
+        break;
+      }
+
+      case 'chargeCrouch': {
+        // Signature pose: mouse drops onto its belly hugging the curved cheese wheel rim!
+        const c = easeOutQuad(charge);
+        tgtHipsY = lerp(0.21, 0.115, c);
+        tgtHipsZ = lerp(0.0, -0.04, c);
+        tgtTorsoPitch = lerp(-0.18, -1.02, c);
+        tgtTorsoRoll = -effectiveTilt * 0.15;
+
+        // Head cranes upward so cute determined eyes keep looking forward!
+        tgtHeadPitch = lerp(0.14, 0.84, c);
+        tgtHeadYaw = 0;
+
+        // Arms reach forward & wrap around the sides of the cheese wheel rim
+        tgtLeftArmX = lerp(0.42, 1.18, c);
+        tgtRightArmX = lerp(0.42, 1.18, c);
+        tgtLeftArmZ = lerp(-0.42, -0.64, c);
+        tgtRightArmZ = lerp(0.42, 0.64, c);
+
+        // Legs tuck back hugging the rear curve of the rim
+        tgtLeftLegX = lerp(0.0, 0.18, c);
+        tgtRightLegX = lerp(0.0, 0.18, c);
+        tgtLeftLegZ = lerp(-0.1, -0.32, c);
+        tgtRightLegZ = lerp(0.1, 0.32, c);
+
+        tgtTailPitch = lerp(0.05, 0.45, c);
+        tgtTailYaw = Math.sin(elapsed * 24) * 0.08 * c;
+        tgtEarBack = lerp(0.08, 0.32, c);
+
+        // Comedic quiver at high charge!
+        if (charge > 0.58) {
+          const q = (charge - 0.58) / 0.42;
+          bodyQuiverX = Math.sin(elapsed * 58) * 0.011 * q;
+          bodyQuiverY = Math.cos(elapsed * 67) * 0.007 * q;
+          tgtTailYaw += Math.sin(elapsed * 52) * 0.18 * q;
+        }
+
+        breathScaleY = 1 - 0.06 * c;
+        breathScaleXZ = 1 + 0.04 * c;
+        break;
+      }
+
+      case 'airborne': {
+        const vy = state.linearVelocity.y;
+        const riseFactor = clamp(vy / 9.0, -1, 1);
+
+        // Tucked lively mid-air cling/hop pose
+        tgtHipsY = 0.21 + riseFactor * 0.045;
+        tgtHipsZ = -0.02;
+        tgtTorsoPitch = -(0.32 - riseFactor * 0.16);
+        tgtTorsoRoll = -effectiveTilt * 0.2;
+
+        tgtHeadPitch = 0.26 - riseFactor * 0.1;
+        tgtHeadYaw = clamp(this.yawRateSmoothed * 0.1, -0.3, 0.3);
+
+        // Arms reach out/up excitedly while clinging over the cheese wheel
+        tgtLeftArmX = 0.65 - riseFactor * 0.35;
+        tgtRightArmX = 0.65 - riseFactor * 0.35;
+        tgtLeftArmZ = -0.82 - (riseFactor < 0 ? -riseFactor * 0.38 : 0);
+        tgtRightArmZ = 0.82 + (riseFactor < 0 ? -riseFactor * 0.38 : 0);
+
+        // Knees/feet tucked close to the rim
+        const airKick = Math.sin(elapsed * 14) * 0.14;
+        tgtLeftLegX = 0.48 + airKick;
+        tgtRightLegX = 0.48 - airKick;
+        tgtLeftLegZ = -0.22;
+        tgtRightLegZ = 0.22;
+
+        tgtTailPitch = 0.22 + riseFactor * 0.35;
+        tgtTailYaw = Math.sin(elapsed * 10) * 0.14;
+        tgtEarBack = 0.22 + riseFactor * 0.2;
+
+        breathScaleY = 1 + riseFactor * 0.05;
+        breathScaleXZ = 1 / Math.sqrt(breathScaleY);
+        break;
+      }
+
+      case 'wipeout':
+        break;
+    }
+
+    // Smoothly blend all joint targets
+    const blendRate = anim === 'chargeCrouch' || this.prevAnimState === 'chargeCrouch' ? 18 : 15;
+    this.poseHipsY = damp(this.poseHipsY, tgtHipsY, blendRate, dt);
+    this.poseHipsZ = damp(this.poseHipsZ, tgtHipsZ, blendRate, dt);
+    this.poseTorsoPitch = damp(this.poseTorsoPitch, tgtTorsoPitch, blendRate, dt);
+    this.poseTorsoRoll = damp(this.poseTorsoRoll, tgtTorsoRoll, blendRate, dt);
+    this.poseHeadPitch = damp(this.poseHeadPitch, tgtHeadPitch, blendRate, dt);
+    this.poseHeadYaw = damp(this.poseHeadYaw, tgtHeadYaw, blendRate, dt);
+    this.poseHeadRoll = damp(this.poseHeadRoll, tgtHeadRoll, blendRate, dt);
+    this.poseLeftArmX = damp(this.poseLeftArmX, tgtLeftArmX, blendRate, dt);
+    this.poseLeftArmZ = damp(this.poseLeftArmZ, tgtLeftArmZ, blendRate, dt);
+    this.poseRightArmX = damp(this.poseRightArmX, tgtRightArmX, blendRate, dt);
+    this.poseRightArmZ = damp(this.poseRightArmZ, tgtRightArmZ, blendRate, dt);
+    this.poseLeftLegX = damp(this.poseLeftLegX, tgtLeftLegX, 20, dt);
+    this.poseLeftLegZ = damp(this.poseLeftLegZ, tgtLeftLegZ, 16, dt);
+    this.poseRightLegX = damp(this.poseRightLegX, tgtRightLegX, 20, dt);
+    this.poseRightLegZ = damp(this.poseRightLegZ, tgtRightLegZ, 16, dt);
+    this.poseTailPitch = damp(this.poseTailPitch, tgtTailPitch, 12, dt);
+    this.poseTailYaw = damp(this.poseTailYaw, tgtTailYaw, 12, dt);
+    this.poseEarBack = damp(this.poseEarBack, tgtEarBack, 14, dt);
+
+    // Apply transforms to mouse skeleton
+    this.mouseRoot.position.set(bodyQuiverX, bodyQuiverY, 0);
+    // Counter-lean in chassis frame (Z), then turn to mouseFacing around Y
+    this.mouseRoot.rotation.order = 'ZYX';
+    this.mouseRoot.rotation.set(0, this.visualFacingYaw, this.poseCounterLean);
+
+    this.hipsGroup.position.set(0, this.poseHipsY, this.poseHipsZ);
+    this.hipsGroup.rotation.set(this.poseTorsoPitch, 0, this.poseTorsoRoll);
+    this.torsoMeshGroup.scale.set(breathScaleXZ, breathScaleY, breathScaleXZ);
+
+    this.headGroup.rotation.set(this.poseHeadPitch, this.poseHeadYaw, this.poseHeadRoll);
+
+    // Ears with independent twitch
+    const leftTwitch = this.earTwitchSide < 0 ? earTwitchPulse : 0;
+    const rightTwitch = this.earTwitchSide > 0 ? earTwitchPulse : 0;
+    this.leftEarPivot.rotation.set(-0.08 + this.poseEarBack, 0.28 + leftTwitch, 0.24 + leftTwitch * 0.5);
+    this.rightEarPivot.rotation.set(-0.08 + this.poseEarBack, -0.28 - rightTwitch, -0.24 - rightTwitch * 0.5);
+
+    this.leftArmPivot.rotation.set(this.poseLeftArmX, 0, this.poseLeftArmZ);
+    this.rightArmPivot.rotation.set(this.poseRightArmX, 0, this.poseRightArmZ);
+
+    this.leftLegPivot.rotation.set(this.poseLeftLegX, 0, this.poseLeftLegZ);
+    this.rightLegPivot.rotation.set(this.poseRightLegX, 0, this.poseRightLegZ);
+
+    this.tailPivot.rotation.set(this.poseTailPitch, this.poseTailYaw, 0);
+  }
+
+  private beginWipeout(state: WheelPhysicsState): void {
+    this.wipeoutActive = true;
+
+    // Capture current mouse world position & orientation before detaching from wheel
+    this.group.updateMatrixWorld(true);
+    this.mouseRoot.getWorldPosition(this.wipeoutWorldPos);
+    this.mouseRoot.getWorldQuaternion(this.wipeoutQuat);
+
+    // Reparent mouseRoot under wipeoutHolder so wheel tumble doesn't drag the mouse
+    this.wipeoutHolder.add(this.mouseRoot);
+    this.mouseRoot.position.set(0, 0, 0);
+    this.mouseRoot.rotation.set(0, 0, 0);
+
+    // Launch velocity: inherit wheel velocity + comedic upward pop + lateral fling
+    const flingSide = state.lateralTiltRad >= 0 ? -1 : 1;
+    this.wipeoutVel.set(
+      state.linearVelocity.x * 0.85 + this.tmpAxle.x * flingSide * 2.4,
+      Math.max(state.linearVelocity.y * 0.5, 0) + 4.2,
+      state.linearVelocity.z * 0.85 + this.tmpAxle.z * flingSide * 2.4,
+    );
+
+    // Comedic tumble spin
+    this.wipeoutAngVel.set(6.8, 4.4 * flingSide, 8.2 * flingSide);
+  }
+
+  private updateWipeout(dt: number, elapsed: number, state: WheelPhysicsState): void {
+    // Integrate ballistic arc with gravity
+    this.wipeoutVel.y -= 18.5 * dt;
+    this.wipeoutWorldPos.addScaledVector(this.wipeoutVel, dt);
+
+    // Integrate comedic tumble rotation with mild air drag
+    const angSpeed = this.wipeoutAngVel.length();
+    if (angSpeed > 1e-4) {
+      this.tmpVecA.copy(this.wipeoutAngVel).divideScalar(angSpeed);
+      this.tmpQuatA.setFromAxisAngle(this.tmpVecA, angSpeed * dt);
+      this.wipeoutQuat.premultiply(this.tmpQuatA).normalize();
+      this.wipeoutAngVel.multiplyScalar(Math.exp(-0.35 * dt));
+    }
+
+    // Place wipeoutHolder relative to wheel position (this.group is at state.position)
+    this.wipeoutHolder.position.set(
+      this.wipeoutWorldPos.x - state.position.x,
+      this.wipeoutWorldPos.y - state.position.y,
+      this.wipeoutWorldPos.z - state.position.z,
+    );
+    this.wipeoutHolder.quaternion.copy(this.wipeoutQuat);
+
+    // Flail limbs, ears, and tail wildly in mid-air!
+    const flail = elapsed * 24;
+    this.hipsGroup.position.set(0, 0.22, 0);
+    this.hipsGroup.rotation.set(0.22 + Math.sin(flail * 0.5) * 0.2, 0, Math.cos(flail * 0.6) * 0.25);
+    this.torsoMeshGroup.scale.set(1, 1, 1);
+
+    this.headGroup.rotation.set(0.28, Math.sin(flail * 0.7) * 0.4, Math.cos(flail * 0.5) * 0.3);
+    this.leftArmPivot.rotation.set(Math.sin(flail) * 1.1 + 0.4, 0, -1.35 - Math.cos(flail) * 0.4);
+    this.rightArmPivot.rotation.set(-Math.sin(flail) * 1.1 + 0.4, 0, 1.35 + Math.cos(flail) * 0.4);
+    this.leftLegPivot.rotation.set(Math.cos(flail * 1.15) * 0.95, 0, -0.35);
+    this.rightLegPivot.rotation.set(-Math.cos(flail * 1.15) * 0.95, 0, 0.35);
+    this.leftEarPivot.rotation.set(0.35 + Math.sin(flail) * 0.2, 0.28, 0.35);
+    this.rightEarPivot.rotation.set(0.35 - Math.sin(flail) * 0.2, -0.28, -0.35);
+    this.tailPivot.rotation.set(0.5 + Math.sin(flail * 0.9) * 0.35, Math.cos(flail) * 0.55, 0);
+  }
+
+  private updateScarf(dt: number, elapsed: number, state: WheelPhysicsState): void {
+    // Transform world velocity into the scarf collar's local space to compute realistic airflow!
+    this.scarfCollarGroup.updateWorldMatrix(true, false);
+    this.scarfCollarGroup.getWorldQuaternion(this.tmpQuatB);
+    this.tmpQuatB.invert();
+
+    if (this.wipeoutActive) {
+      this.tmpVecA.copy(this.wipeoutVel);
+    } else {
+      this.tmpVecA.set(
+        state.linearVelocity.x,
+        state.linearVelocity.y,
+        state.linearVelocity.z,
+      );
+    }
+
+    // Local airflow blows opposite to linear velocity
+    this.tmpVecB.copy(this.tmpVecA).applyQuaternion(this.tmpQuatB).negate();
+    const airBack = clamp(this.tmpVecB.z, -8, 16); // positive when moving forward (-Z)
+    const airSide = clamp(this.tmpVecB.x, -10, 10);
+    const airUp = clamp(this.tmpVecB.y, -12, 12);
+
+    const windSpeed = Math.min(this.tmpVecA.length(), 16);
+    const flutterAmp = 0.04 + windSpeed * 0.016;
+    const flutterFreq = 5.5 + windSpeed * 1.45;
+    const turnWhip = clamp(-this.yawRateSmoothed * 0.22, -0.75, 0.75);
+
+    for (const tail of this.scarfTails) {
+      let prevPitch = 0;
+      let prevYaw = 0;
+
+      for (let i = 0; i < tail.segments.length; i++) {
+        const seg = tail.segments[i];
+        const segWeight = (i + 1) / tail.segments.length;
+        const wave = Math.sin(elapsed * flutterFreq - i * 1.05 + tail.phaseOffset);
+        const wave2 = Math.cos(elapsed * (flutterFreq * 0.73) - i * 0.85 + tail.phaseOffset * 1.4);
+
+        let targetPitch: number;
+        let targetYaw: number;
+
+        if (i === 0) {
+          // Root segment drapes down at rest, lifts horizontal into airflow as speed rises
+          const liftFromAir = clamp(airBack * 0.075, -0.25, 0.68);
+          const liftFromFall = clamp(airUp * 0.065, -0.55, 0.7);
+          const crouchOffset = state.animState === 'chargeCrouch' ? -0.35 * state.chargeRatio : 0;
+
+          targetPitch =
+            seg.restPitch -
+            liftFromAir -
+            liftFromFall +
+            crouchOffset +
+            wave * flutterAmp * 0.7;
+
+          targetYaw =
+            seg.restYaw +
+            clamp(airSide * 0.075, -0.65, 0.65) +
+            turnWhip +
+            wave2 * flutterAmp * 0.8;
+        } else {
+          // Subsequent segments follow parent with phase lag & lively wind flutter
+          const dragFlatten = clamp(windSpeed * 0.035, 0, 0.22);
+          targetPitch =
+            seg.restPitch * (1 - dragFlatten * 2.5) -
+            clamp(airUp * 0.032, -0.35, 0.42) +
+            wave * flutterAmp * (0.9 + segWeight * 0.65) -
+            prevPitch * 0.14;
+
+          targetYaw =
+            seg.restYaw +
+            clamp(airSide * 0.04, -0.4, 0.4) +
+            turnWhip * 0.45 +
+            wave2 * flutterAmp * (0.85 + segWeight * 0.5) -
+            prevYaw * 0.12;
+        }
+
+        targetPitch = clamp(targetPitch, -0.95, 1.15);
+        targetYaw = clamp(targetYaw, -1.05, 1.05);
+
+        // Second-order spring-damper integration per segment
+        const stiffness = 62 - i * 6;
+        const damping = 9.5 - i * 0.6;
+
+        const pitchAcc = (targetPitch - seg.pitch) * stiffness - seg.pitchVel * damping;
+        seg.pitchVel += pitchAcc * dt;
+        seg.pitch = clamp(seg.pitch + seg.pitchVel * dt, -1.2, 1.35);
+
+        const yawAcc = (targetYaw - seg.yaw) * stiffness - seg.yawVel * damping;
+        seg.yawVel += yawAcc * dt;
+        seg.yaw = clamp(seg.yaw + seg.yawVel * dt, -1.25, 1.25);
+
+        seg.pivot.rotation.set(seg.pitch, seg.yaw, seg.yaw * 0.18);
+
+        prevPitch = seg.pitch;
+        prevYaw = seg.yaw;
+      }
+    }
+  }
+}

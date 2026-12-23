@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.env.*
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+*.local
+.vscode/
+.idea/
+.agents/
+skills-lock.json
+
