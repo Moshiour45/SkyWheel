@@ -2,7 +2,14 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1e1b18" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>SkyWheel — Mouse &amp; Cheese Sky Platformer</title>
     <link
       rel="icon"
@@ -12,67 +19,68 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body class="overflow-hidden bg-sky-200 font-sans text-amber-50 antialiased select-none">
-    <div id="app" class="relative h-screen w-screen overflow-hidden">
+    <div id="app" class="relative h-dvh w-screen overflow-hidden">
       <canvas id="game-canvas" class="block h-full w-full cursor-crosshair"></canvas>
 
       <!-- Click-to-play / Title Overlay -->
       <div
         id="title-overlay"
-        class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm"
+        class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-4"
       >
         <div
-          class="w-full max-w-lg rounded-3xl border border-amber-300/35 bg-slate-950/80 p-7 text-center shadow-[0_24px_70px_rgba(15,23,42,0.55)] ring-1 ring-amber-400/20 backdrop-blur-xl sm:p-9"
+          class="title-card max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-amber-300/35 bg-slate-950/80 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.55)] ring-1 ring-amber-400/20 backdrop-blur-xl sm:p-8"
         >
           <div
-            class="mb-3 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3.5 py-1 text-xs font-bold tracking-[0.18em] text-amber-300 uppercase"
+            class="mb-2 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-3 sm:px-3.5 sm:text-xs"
           >
             <span>🧀</span>
             <span>3D Balance Platformer</span>
           </div>
           <h1
-            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-5xl font-black tracking-tight text-transparent drop-shadow-[0_3px_14px_rgba(245,158,11,0.35)] sm:text-6xl"
+            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-4xl font-black tracking-tight text-transparent drop-shadow-[0_3px_14px_rgba(245,158,11,0.35)] sm:text-5xl"
           >
             SkyWheel
           </h1>
-          <p class="mx-auto mt-3 max-w-md text-sm leading-relaxed text-amber-100/85 sm:text-base">
+          <p class="mx-auto mt-2 max-w-md text-xs leading-relaxed text-amber-100/85 sm:mt-3 sm:text-base">
             Balance atop a rolling Swiss cheese wheel across a sunlit sky-high wooden course.
           </p>
 
           <div
-            class="mt-6 grid grid-cols-1 gap-2.5 rounded-2xl border border-white/10 bg-white/5 p-4 text-left text-xs text-amber-50/90 sm:grid-cols-2 sm:text-sm"
+            id="controls-grid"
+            class="controls-grid mt-4 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-6 sm:grid-cols-2 sm:gap-2.5 sm:p-4 sm:text-sm"
           >
             <div class="flex items-center gap-2">
-              <kbd class="kbd-badge">Mouse</kbd>
+              <kbd class="kbd-badge shrink-0">Mouse</kbd>
               <span>Aim Camera &amp; Direction</span>
             </div>
             <div class="flex items-center gap-2">
-              <span class="flex items-center gap-1">
+              <span class="flex shrink-0 items-center gap-1">
                 <kbd class="kbd-badge">W</kbd>
                 <kbd class="kbd-badge">S</kbd>
               </span>
               <span>Roll Forward / Reverse</span>
             </div>
             <div class="flex items-center gap-2">
-              <span class="flex items-center gap-1">
+              <span class="flex shrink-0 items-center gap-1">
                 <kbd class="kbd-badge">A</kbd>
                 <kbd class="kbd-badge">D</kbd>
               </span>
               <span>Steer (Don't Tip!)</span>
             </div>
             <div class="flex items-center gap-2">
-              <kbd class="kbd-badge">Space</kbd>
+              <kbd class="kbd-badge shrink-0">Space</kbd>
               <span>Hold &amp; Release to Hop</span>
             </div>
           </div>
 
           <button
             id="play-btn"
-            class="mt-6 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3.5 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:w-auto sm:min-w-56"
+            class="mt-4 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-6 sm:w-auto sm:min-w-56 sm:py-3.5"
           >
             Click to Roll
           </button>
 
-          <p class="mt-4 text-xs text-amber-100/70">
+          <p id="title-shortcuts-hint" class="mt-3 text-[11px] text-amber-100/70 sm:mt-4 sm:text-xs">
             Press <kbd class="kbd-badge kbd-sm">T</kbd> anytime for live physics tuning •
             <kbd class="kbd-badge kbd-sm">R</kbd> respawn •
             <kbd class="kbd-badge kbd-sm">M</kbd> mute
@@ -82,61 +90,65 @@
 
       <!-- Minimal Top HUD -->
       <div id="hud" class="pointer-events-none fixed inset-0 z-20 hidden">
-        <div class="hud-top-left pointer-events-auto fixed top-4 left-4 flex flex-wrap items-center gap-2">
-          <div
-            id="section-pill"
-            class="rounded-full border border-amber-300/35 bg-slate-950/72 px-3.5 py-1.5 text-xs font-bold tracking-wide text-amber-200 shadow-lg backdrop-blur-md sm:text-sm"
-          >
-            Start Plaza
+        <div
+          class="safe-top pointer-events-none fixed inset-x-0 top-0 flex items-start justify-between gap-1.5 sm:gap-2"
+        >
+          <div class="hud-top-left pointer-events-auto flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
+            <div
+              id="section-pill"
+              class="rounded-full border border-amber-300/35 bg-slate-950/72 px-2.5 py-1 text-xs font-bold tracking-wide whitespace-nowrap text-amber-200 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+            >
+              Start Plaza
+            </div>
+            <div
+              id="timer-pill"
+              class="rounded-full border border-white/15 bg-slate-950/72 px-2.5 py-1 font-mono text-xs font-semibold tracking-wider whitespace-nowrap text-white shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+            >
+              00:00.0
+            </div>
+            <div
+              id="falls-pill"
+              class="rounded-full border border-white/15 bg-slate-950/72 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-amber-100/90 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+            >
+              Wipeouts: 0
+            </div>
+            <div
+              id="wedges-pill"
+              class="rounded-full border border-amber-300/35 bg-amber-950/70 px-2.5 py-1 text-xs font-bold whitespace-nowrap text-amber-300 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+            >
+              🧀 0/12
+            </div>
           </div>
-          <div
-            id="timer-pill"
-            class="rounded-full border border-white/15 bg-slate-950/72 px-3.5 py-1.5 font-mono text-xs font-semibold tracking-wider text-white shadow-lg backdrop-blur-md sm:text-sm"
-          >
-            00:00.0
-          </div>
-          <div
-            id="falls-pill"
-            class="rounded-full border border-white/15 bg-slate-950/72 px-3.5 py-1.5 text-xs font-semibold text-amber-100/90 shadow-lg backdrop-blur-md sm:text-sm"
-          >
-            Wipeouts: 0
-          </div>
-          <div
-            id="wedges-pill"
-            class="rounded-full border border-amber-300/35 bg-amber-950/70 px-3.5 py-1.5 text-xs font-bold text-amber-300 shadow-lg backdrop-blur-md sm:text-sm"
-          >
-            🧀 0/12
-          </div>
-        </div>
 
-        <div class="hud-top-right pointer-events-auto fixed top-4 right-4 flex items-center gap-2">
-          <button
-            id="mute-btn"
-            class="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-sm text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300"
-            title="Toggle Audio (M)"
-          >
-            🔊
-          </button>
-          <button
-            id="reset-btn"
-            class="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-base font-bold text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300"
-            title="Respawn at Checkpoint (R)"
-          >
-            ↺
-          </button>
-          <button
-            id="tune-btn"
-            class="flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300/35 bg-slate-950/75 px-3.5 text-xs font-bold text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-100 sm:text-sm"
-            title="Physics Tuning Panel (T)"
-          >
-            ⚙ Tune
-          </button>
+          <div class="hud-top-right pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              id="mute-btn"
+              class="flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-sm text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
+              title="Toggle Audio (M)"
+            >
+              🔊
+            </button>
+            <button
+              id="reset-btn"
+              class="flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-base font-bold text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
+              title="Respawn at Checkpoint (R)"
+            >
+              ↺
+            </button>
+            <button
+              id="tune-btn"
+              class="flex min-h-[40px] cursor-pointer items-center justify-center gap-1 rounded-full border border-amber-300/35 bg-slate-950/75 px-2.5 text-xs font-bold whitespace-nowrap text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-100 sm:min-h-[42px] sm:gap-1.5 sm:px-3.5 sm:text-sm"
+              title="Physics Tuning Panel (T)"
+            >
+              ⚙ Tune
+            </button>
+          </div>
         </div>
 
         <!-- Contextual Wipeout / Checkpoint Banner -->
         <div
           id="banner"
-          class="banner fixed top-20 left-1/2 z-20 hidden -translate-x-1/2 rounded-2xl border border-amber-300/45 bg-slate-950/82 px-6 py-2.5 text-center text-base font-extrabold tracking-wide text-amber-200 shadow-[0_14px_38px_rgba(15,23,42,0.5)] backdrop-blur-xl sm:text-lg"
+          class="banner fixed top-24 left-1/2 z-20 hidden max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-amber-300/45 bg-slate-950/82 px-5 py-2 text-center text-sm font-extrabold tracking-wide text-amber-200 shadow-[0_14px_38px_rgba(15,23,42,0.5)] backdrop-blur-xl sm:top-20 sm:px-6 sm:py-2.5 sm:text-lg"
         ></div>
 
         <!-- Radial Cheese-Wedge Jump Charge Gauge (positioned dynamically near mouse) -->
@@ -153,7 +165,7 @@
         <!-- Bottom-Center Contextual Hints (fades while moving) -->
         <div
           id="hints-bar"
-          class="hints-bar fixed bottom-5 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-x-4 gap-y-1.5 rounded-full border border-white/15 bg-slate-950/70 px-5 py-2 text-xs text-amber-100/90 shadow-lg backdrop-blur-md"
+          class="hints-bar fixed bottom-5 left-1/2 z-20 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-x-4 gap-y-1.5 rounded-full border border-white/15 bg-slate-950/70 px-5 py-2 text-xs text-amber-100/90 shadow-lg backdrop-blur-md"
         >
           <span class="flex items-center gap-1.5"><kbd class="kbd-badge kbd-sm">W</kbd> roll</span>
           <span class="flex items-center gap-1.5"><kbd class="kbd-badge kbd-sm">S</kbd> reverse</span>
@@ -169,18 +181,21 @@
         </div>
       </div>
 
+      <!-- Mobile Touch Controls Overlay -->
+      <div id="mobile-controls" class="pointer-events-none fixed inset-0 z-20 hidden select-none"></div>
+
       <!-- Live Physics Tuning Panel (press T) -->
       <aside
         id="tuning-panel"
-        class="tuning-panel fixed top-16 right-4 bottom-4 z-30 flex hidden w-80 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-3xl border border-amber-300/35 bg-slate-950/88 shadow-[0_24px_60px_rgba(15,23,42,0.65)] backdrop-blur-xl"
+        class="tuning-panel fixed inset-x-3 top-auto bottom-3 z-30 flex hidden max-h-[68dvh] flex-col overflow-hidden rounded-3xl border border-amber-300/35 bg-slate-950/88 shadow-[0_24px_60px_rgba(15,23,42,0.65)] backdrop-blur-xl sm:inset-x-auto sm:top-4 sm:right-4 sm:bottom-4 sm:max-h-none sm:w-80"
       >
-        <div class="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+        <div class="flex items-center justify-between border-b border-white/10 px-5 py-3">
           <h2 class="text-sm font-extrabold tracking-wider text-amber-300 uppercase">
             Physics Tuning
           </h2>
           <button
             id="close-tune-btn"
-            class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-bold text-amber-100 transition hover:border-amber-300/50 hover:bg-amber-400/20 hover:text-amber-200"
+            class="flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-bold text-amber-100 transition hover:border-amber-300/50 hover:bg-amber-400/20 hover:text-amber-200 sm:min-h-[28px] sm:min-w-[28px]"
             aria-label="Close Physics Tuning"
           >
             ✕
@@ -192,16 +207,16 @@
           class="tuning-controls flex-1 space-y-3 overflow-y-auto px-5 py-4 text-xs"
         ></div>
 
-        <div class="flex items-center gap-2 border-t border-white/10 bg-slate-950/60 px-4 py-3">
+        <div class="safe-bottom flex items-center gap-2 border-t border-white/10 bg-slate-950/60 px-4 pt-3">
           <button
             id="reset-tuning-btn"
-            class="flex-1 cursor-pointer rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-300/45 hover:bg-amber-400/15 hover:text-amber-200"
+            class="min-h-[40px] flex-1 cursor-pointer rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-300/45 hover:bg-amber-400/15 hover:text-amber-200"
           >
             Reset Defaults
           </button>
           <button
             id="restart-course-btn"
-            class="flex-1 cursor-pointer rounded-xl border border-amber-400/35 bg-amber-400/15 px-3 py-2 text-xs font-bold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-400/25 hover:text-amber-100"
+            class="min-h-[40px] flex-1 cursor-pointer rounded-xl border border-amber-400/35 bg-amber-400/15 px-3 py-2 text-xs font-bold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-400/25 hover:text-amber-100"
           >
             Restart Run
           </button>
@@ -211,19 +226,19 @@
       <!-- Victory Overlay -->
       <div
         id="victory-overlay"
-        class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+        class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/50 p-3 backdrop-blur-sm sm:p-4"
       >
         <div
-          class="w-full max-w-md rounded-3xl border border-amber-300/45 bg-slate-950/85 p-8 text-center shadow-[0_24px_70px_rgba(15,23,42,0.6)] ring-1 ring-amber-400/25 backdrop-blur-xl"
+          class="title-card max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-300/45 bg-slate-950/85 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.6)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:p-8"
         >
           <div
-            class="mb-3 inline-flex items-center gap-1.5 rounded-full border border-amber-300/45 bg-amber-400/20 px-3.5 py-1 text-xs font-bold tracking-[0.18em] text-amber-300 uppercase"
+            class="mb-2 inline-flex items-center gap-1.5 rounded-full border border-amber-300/45 bg-amber-400/20 px-3.5 py-1 text-xs font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-3"
           >
             <span>🏆</span>
             <span>Course Cleared!</span>
           </div>
           <h1
-            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-5xl font-black tracking-tight text-transparent"
+            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-4xl font-black tracking-tight text-transparent sm:text-5xl"
           >
             Gouda Job!
           </h1>
@@ -232,7 +247,7 @@
           </p>
           <button
             id="play-again-btn"
-            class="mt-6 inline-flex w-full cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3.5 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:w-auto sm:min-w-52"
+            class="mt-5 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-6 sm:w-auto sm:min-w-52 sm:py-3.5"
           >
             Roll Again
           </button>

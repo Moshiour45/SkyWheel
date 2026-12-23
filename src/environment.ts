@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { Vec3 } from './types';
 
+export interface EnvironmentOptions {
+  isMobile?: boolean;
+}
+
 interface CloudPuffData {
   x: number;
   y: number;
@@ -198,9 +202,15 @@ export class Environment {
   private readonly cloudMinZ = -290;
   private readonly cloudMaxZ = 75;
 
-  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+  constructor(
+    scene: THREE.Scene,
+    renderer: THREE.WebGLRenderer,
+    options: EnvironmentOptions = {},
+  ) {
     this.scene = scene;
     this.root.name = 'SkyWheelEnvironment';
+    const isMobile = Boolean(options.isMobile);
+    const densityScale = isMobile ? 0.65 : 1;
 
     // Renderer tone mapping & shadow configuration
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -234,9 +244,10 @@ export class Environment {
     this.root.add(this.skyMesh);
 
     // 2. Sunlit Lighting Rig
+    const shadowMapSize = isMobile ? 1024 : 2048;
     this.sunLight = new THREE.DirectionalLight(0xfff1d4, 2.6);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
     this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.03;
     this.sunLight.shadow.camera.left = -28;
@@ -260,16 +271,16 @@ export class Environment {
     this.root.add(this.rimLight);
 
     // 3. Multi-layered drifting cloud sea below the course (y = -16 to -38)
-    this.cloudSeaMesh = this.createCloudSea();
+    this.cloudSeaMesh = this.createCloudSea(densityScale);
     this.root.add(this.cloudSeaMesh);
 
     // 4. Distant horizon cumulus ring
-    this.horizonCloudMesh = this.createHorizonClouds();
+    this.horizonCloudMesh = this.createHorizonClouds(densityScale);
     this.updateHorizonClouds(0, { x: 0, y: 0, z: -90 });
     this.root.add(this.horizonCloudMesh);
 
     // 5. Subtle sunlit floating motes around the player
-    this.moteMesh = this.createSunlitMotes();
+    this.moteMesh = this.createSunlitMotes(densityScale);
     this.root.add(this.moteMesh);
 
     // 6. Pooled InstancedMesh particle systems
@@ -311,9 +322,9 @@ export class Environment {
     this.scene.add(this.root);
   }
 
-  private createCloudSea(): THREE.InstancedMesh {
+  private createCloudSea(densityScale: number): THREE.InstancedMesh {
     const rng = createRng(19843);
-    const clusterCount = 72;
+    const clusterCount = Math.max(1, Math.round(72 * densityScale));
     const puffs: CloudPuffData[] = [];
     const puffColors: THREE.Color[] = [];
 
@@ -405,9 +416,9 @@ export class Environment {
     return mesh;
   }
 
-  private createHorizonClouds(): THREE.InstancedMesh {
+  private createHorizonClouds(densityScale: number): THREE.InstancedMesh {
     const rng = createRng(55421);
-    const clusterCount = 26;
+    const clusterCount = Math.max(1, Math.round(26 * densityScale));
     const clouds: HorizonCloudData[] = [];
     const colors: THREE.Color[] = [];
 
@@ -461,9 +472,9 @@ export class Environment {
     return mesh;
   }
 
-  private createSunlitMotes(): THREE.InstancedMesh {
+  private createSunlitMotes(densityScale: number): THREE.InstancedMesh {
     const rng = createRng(88109);
-    const count = 90;
+    const count = Math.max(1, Math.round(90 * densityScale));
 
     for (let i = 0; i < count; i++) {
       this.motes.push({

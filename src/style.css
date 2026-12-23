@@ -9,7 +9,7 @@
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Full-screen canvas foundation */
+/* Full-screen canvas foundation & mobile viewport lockdown */
 html,
 body,
 #app,
@@ -20,6 +20,38 @@ body,
   padding: 0;
   overflow: hidden;
   touch-action: none;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Allow vertical scrolling inside modal cards and live tuning drawer */
+#tuning-controls,
+#title-overlay .title-card,
+#victory-overlay .title-card {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Safe-area inset helpers for notched / curved mobile viewports */
+.safe-top {
+  padding-top: calc(0.625rem + env(safe-area-inset-top, 0px));
+  padding-left: calc(0.625rem + env(safe-area-inset-left, 0px));
+  padding-right: calc(0.625rem + env(safe-area-inset-right, 0px));
+}
+
+@media (min-width: 640px) {
+  .safe-top {
+    padding-top: calc(1rem + env(safe-area-inset-top, 0px));
+    padding-left: calc(1rem + env(safe-area-inset-left, 0px));
+    padding-right: calc(1rem + env(safe-area-inset-right, 0px));
+  }
+}
+
+.safe-bottom {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
 }
 
 /* Guarantee JS classList.toggle('hidden') overrides flex/grid utilities */
@@ -81,6 +113,7 @@ input[type="range"] {
   background: rgba(255, 255, 255, 0.14);
   outline: none;
   cursor: pointer;
+  touch-action: pan-x;
 }
 
 input[type="range"]::-webkit-slider-thumb {
@@ -114,6 +147,27 @@ input[type="range"]::-moz-range-track {
   height: 6px;
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.14);
+}
+
+/* Larger touch-friendly slider thumb on coarse-pointer (mobile/tablet) screens */
+@media (pointer: coarse) {
+  input[type="range"] {
+    height: 8px;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  input[type="range"]::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  input[type="range"]::-moz-range-track {
+    height: 8px;
+  }
 }
 
 /* Subtle animations for banner & bottom hints bar */

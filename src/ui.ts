@@ -96,6 +96,8 @@ export class GameUI {
   private readonly callbacks: UICallbacks;
 
   private readonly titleOverlay: HTMLElement;
+  private readonly controlsGrid: HTMLElement | null;
+  private readonly titleShortcutsHint: HTMLElement | null;
   private readonly playBtn: HTMLButtonElement;
   private readonly hud: HTMLElement;
   private readonly sectionPill: HTMLElement;
@@ -120,6 +122,7 @@ export class GameUI {
 
   private readonly sliders = new Map<keyof PhysicsConfig, SliderBinding>();
 
+  private touchMode = false;
   private tuningOpen = false;
   private bannerTimeoutId: number | null = null;
   private currentBannerVariant: BannerVariant = 'info';
@@ -135,6 +138,10 @@ export class GameUI {
     this.callbacks = callbacks;
 
     this.titleOverlay = requireElement<HTMLElement>('title-overlay');
+    this.controlsGrid =
+      document.getElementById('controls-grid') ??
+      this.titleOverlay.querySelector<HTMLElement>('.controls-grid');
+    this.titleShortcutsHint = document.getElementById('title-shortcuts-hint');
     this.playBtn = requireElement<HTMLButtonElement>('play-btn');
     this.hud = requireElement<HTMLElement>('hud');
     this.sectionPill = requireElement<HTMLElement>('section-pill');
@@ -176,6 +183,17 @@ export class GameUI {
     this.titleOverlay.classList.add('hidden');
     this.victoryOverlay.classList.add('hidden');
     this.hud.classList.remove('hidden');
+    this.hintsBar.classList.toggle('hidden', this.touchMode);
+  }
+
+  public setTouchMode(enabled: boolean): void {
+    this.touchMode = enabled;
+    this.hintsBar.classList.toggle('hidden', enabled);
+    if (enabled) {
+      this.lastHintsFaded = null;
+    }
+    this.renderControlsGuide(enabled);
+    this.renderTitleShortcutsHint(enabled);
   }
 
   public showVictory(
@@ -244,11 +262,17 @@ export class GameUI {
     }
 
     // Gently fade bottom hints bar while rolling fast, restore when slow/stopped
-    const shouldFade = snapshot.speed > 2.5;
-    if (shouldFade !== this.lastHintsFaded) {
-      this.lastHintsFaded = shouldFade;
-      this.hintsBar.classList.toggle('opacity-25', shouldFade);
-      this.hintsBar.classList.toggle('opacity-95', !shouldFade);
+    if (this.touchMode) {
+      if (!this.hintsBar.classList.contains('hidden')) {
+        this.hintsBar.classList.add('hidden');
+      }
+    } else {
+      const shouldFade = snapshot.speed > 2.5;
+      if (shouldFade !== this.lastHintsFaded) {
+        this.lastHintsFaded = shouldFade;
+        this.hintsBar.classList.toggle('opacity-25', shouldFade);
+        this.hintsBar.classList.toggle('opacity-95', !shouldFade);
+      }
     }
   }
 
@@ -325,6 +349,81 @@ export class GameUI {
       this.bannerTimeoutId = null;
     }
     this.banner.classList.add('hidden');
+  }
+
+  private renderControlsGuide(touchMode: boolean): void {
+    if (!this.controlsGrid) return;
+    this.controlsGrid.textContent = '';
+
+    const items: Array<{ keys: readonly string[]; desc: string }> = touchMode
+      ? [
+          { keys: ['Left Stick'], desc: 'Roll / Reverse / Steer' },
+          { keys: ['Hold HOP'], desc: 'Charge & Jump' },
+          { keys: ['Drag Screen'], desc: 'Aim Camera' },
+          { keys: ['Pinch'], desc: 'Zoom' },
+        ]
+      : [
+          { keys: ['Mouse'], desc: 'Aim Camera & Direction' },
+          { keys: ['W', 'S'], desc: 'Roll Forward / Reverse' },
+          { keys: ['A', 'D'], desc: "Steer (Don't Tip!)" },
+          { keys: ['Space'], desc: 'Hold & Release to Hop' },
+        ];
+
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'flex items-center gap-2';
+
+      if (item.keys.length === 1) {
+        const kbd = document.createElement('kbd');
+        kbd.className = 'kbd-badge shrink-0';
+        kbd.textContent = item.keys[0];
+        row.append(kbd);
+      } else {
+        const keyGroup = document.createElement('span');
+        keyGroup.className = 'flex shrink-0 items-center gap-1';
+        for (const label of item.keys) {
+          const kbd = document.createElement('kbd');
+          kbd.className = 'kbd-badge';
+          kbd.textContent = label;
+          keyGroup.append(kbd);
+        }
+        row.append(keyGroup);
+      }
+
+      const desc = document.createElement('span');
+      desc.textContent = item.desc;
+      row.append(desc);
+
+      this.controlsGrid.append(row);
+    }
+  }
+
+  private renderTitleShortcutsHint(touchMode: boolean): void {
+    if (!this.titleShortcutsHint) return;
+    this.titleShortcutsHint.textContent = '';
+
+    if (touchMode) {
+      this.titleShortcutsHint.textContent =
+        'Tap ⚙ Tune for live physics tuning • ↺ respawn • 🔊 mute';
+      return;
+    }
+
+    const makeKbd = (key: string): HTMLElement => {
+      const kbd = document.createElement('kbd');
+      kbd.className = 'kbd-badge kbd-sm';
+      kbd.textContent = key;
+      return kbd;
+    };
+
+    this.titleShortcutsHint.append(
+      document.createTextNode('Press '),
+      makeKbd('T'),
+      document.createTextNode(' anytime for live physics tuning • '),
+      makeKbd('R'),
+      document.createTextNode(' respawn • '),
+      makeKbd('M'),
+      document.createTextNode(' mute'),
+    );
   }
 
   private buildTuningSliders(initialConfig: PhysicsConfig): void {
