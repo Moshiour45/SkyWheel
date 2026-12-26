@@ -49,15 +49,54 @@ function applyTouchLockdown(el: HTMLElement): void {
   el.style.setProperty('-webkit-tap-highlight-color', 'transparent');
 }
 
+const MOBILE_UA_REGEX = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i;
+const DESKTOP_CONTROL_KEYS = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Space',
+]);
+
+function hasMobileUserAgent(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean } })
+    .userAgentData;
+  if (uaData?.mobile === true) return true;
+  return MOBILE_UA_REGEX.test(navigator.userAgent ?? '');
+}
+
+function isDesktopPrimaryDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  const hasFinePointer = window.matchMedia('(pointer: fine)').matches;
+  const canHover = window.matchMedia('(hover: hover)').matches;
+  return hasFinePointer && canHover && !hasMobileUserAgent();
+}
+
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
-  const hasCoarsePointer =
+
+  // Desktop PCs & touchscreen laptops have a fine primary pointer with hover
+  // and a non-mobile UA — never treat maxTouchPoints or ontouchstart alone as mobile.
+  if (isDesktopPrimaryDevice()) {
+    return false;
+  }
+
+  const hasCoarsePrimary =
     typeof window.matchMedia === 'function' &&
-    window.matchMedia('(pointer: coarse)').matches;
+    window.matchMedia('(pointer: coarse)').matches &&
+    window.matchMedia('(hover: none)').matches;
+
   const hasTouchPoints =
     typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0;
-  const hasOnTouchStart = 'ontouchstart' in window;
-  return hasCoarsePointer || hasTouchPoints || hasOnTouchStart;
+
+  return hasCoarsePrimary || (hasMobileUserAgent() && hasTouchPoints);
 }
 
 export class MobileControls {
@@ -96,6 +135,7 @@ export class MobileControls {
 
   constructor(container?: HTMLElement | null) {
     this.isTouchDevice = detectTouchDevice();
+    this.touchActivated = this.isTouchDevice;
 
     // Resolve or create the #mobile-controls mount container
     const existing = container ?? document.getElementById('mobile-controls');
@@ -143,7 +183,7 @@ export class MobileControls {
   }
 
   isTouchActive(): boolean {
-    return this.isTouchDevice || this.touchActivated;
+    return this.touchActivated;
   }
 
   setVisible(visible: boolean): void {
@@ -397,10 +437,9 @@ export class MobileControls {
   }
 
   private bindEvents(): void {
-    if (!this.isTouchDevice) {
-      window.addEventListener('touchstart', this.onWindowTouchStart, { passive: true });
-      window.addEventListener('pointerdown', this.onWindowPointerDown, { passive: true });
-    }
+    window.addEventListener('touchstart', this.onWindowTouchStart, { passive: true });
+    window.addEventListener('pointerdown', this.onWindowPointerDown, { passive: true });
+    window.addEventListener('keydown', this.onWindowKeyDown);
 
     window.addEventListener('blur', this.onWindowReset);
     window.addEventListener('orientationchange', this.onWindowReset);
@@ -423,12 +462,21 @@ export class MobileControls {
   private removeTouchActivationListeners(): void {
     window.removeEventListener('touchstart', this.onWindowTouchStart);
     window.removeEventListener('pointerdown', this.onWindowPointerDown);
+    window.removeEventListener('keydown', this.onWindowKeyDown);
   }
 
   private activateTouchMode(): void {
     if (this.touchActivated) return;
+    // Never flip into touch mode on desktop PCs / touchscreen laptops
+    if (!detectTouchDevice()) return;
     this.touchActivated = true;
-    this.removeTouchActivationListeners();
+    this.syncVisibility();
+  }
+
+  private deactivateTouchMode(): void {
+    if (!this.touchActivated) return;
+    this.touchActivated = false;
+    this.reset();
     this.syncVisibility();
   }
 
@@ -444,7 +492,23 @@ export class MobileControls {
   private readonly onWindowPointerDown = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') {
       this.activateTouchMode();
+    } else if (e.pointerType === 'mouse') {
+      this.deactivateTouchMode();
     }
+  };
+
+  private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
+    if (!DESKTOP_CONTROL_KEYS.has(e.code)) return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+    this.deactivateTouchMode();
   };
 
   private readonly onWindowReset = (): void => {

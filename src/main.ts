@@ -2,16 +2,19 @@ import * as THREE from 'three';
 import { SoundEngine } from './audio';
 import { FollowCamera } from './camera';
 import { MouseWheelCharacter } from './character';
-import { buildCourse } from './course';
+import { createEndlessCourse } from './course';
 import { Environment } from './environment';
 import { MobileControls, type MobileInputSnapshot } from './mobile';
 import { PhysicsWorld } from './physics';
 import { createGameTextures } from './textures';
 import {
   DEFAULT_PHYSICS_CONFIG,
+  type EndlessCourseUpdateResult,
+  type GameOverStats,
   type GamePhase,
   type InputState,
   type PhysicsConfig,
+  type ScorePopupVariant,
   type Vec3,
   type WheelPhysicsState,
 } from './types';
@@ -19,30 +22,57 @@ import { GameUI } from './ui';
 
 const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
-const WIPEOUT_DURATION_SEC = 1.05;
-const COLLECTIBLE_PICKUP_RADIUS = 1.35;
+const STUMBLE_DURATION_SEC = 0.85;
+const GAMEOVER_FALL_SIM_SEC = 1.8;
+
+const DISTANCE_PTS_PER_METER = 10;
+const STEP_BASE_PTS = 50;
+const GAP_HOP_BONUS_PTS = 35;
+const MILESTONE_BASE_PTS = 150;
+const WEDGE_BASE_PTS = 100;
+const PIN_BASE_PTS = 40;
+const TUMBLE_PENALTY_PTS = 150;
+
+const BEST_SCORE_STORAGE_KEY = 'skywheel_best_score';
+const BEST_DISTANCE_STORAGE_KEY = 'skywheel_best_distance';
 
 interface SkyWheelDebugHandle {
   getState: () => {
     phase: GamePhase;
     elapsedRunSec: number;
-    wipeouts: number;
+    score: number;
+    bestScore: number;
+    bestDistance: number;
+    streakCount: number;
+    streakMultiplier: number;
+    peakMultiplier: number;
+    distanceMeters: number;
+    stepsCleared: number;
     wedgesCollected: number;
-    totalWedges: number;
-    activeCheckpointIdx: number;
-    sectionName: string;
+    pinsKnocked: number;
+    tumbles: number;
+    zoneName: string;
+    tier: number;
+    segmentIndex: number;
+    courseStats: {
+      activeChunks: number;
+      highestSegment: number;
+      totalDisposedChunks: number;
+    };
     isTouchActive: boolean;
     wheel: WheelPhysicsState;
     config: PhysicsConfig;
   };
-  teleportToCheckpoint: (index: number) => {
-    index: number;
+  startGame: () => void;
+  teleportToSegment: (segmentIndex: number) => {
+    segmentIndex: number;
     name: string;
     spawnPos: Vec3;
+    spawnYaw: number;
+    fallY: number;
   };
-  teleportToFinish: () => void;
-  triggerTestWipeout: () => void;
-  startGame: () => void;
+  triggerTestTumble: () => void;
+  triggerTestSkyFall: () => void;
 }
 
 declare global {
@@ -51,8 +81,23 @@ declare global {
   }
 }
 
-function dist3(a: Vec3, b: Vec3): number {
-  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+function loadStoredNumber(key: string): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveStoredNumber(key: string, value: number): void {
+  try {
+    window.localStorage.setItem(key, String(Math.max(0, Math.floor(value))));
+  } catch {
+    // Ignore storage quota or private-browsing restrictions
+  }
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -94,8 +139,8 @@ async function bootstrap(): Promise<void> {
   const textures = createGameTextures();
   const physics = await PhysicsWorld.create({ ...DEFAULT_PHYSICS_CONFIG });
 
-  // 2. Course, Character, Follow Camera, Procedural Audio
-  const course = buildCourse(textures, physics);
+  // 2. Endless Procedural Course, Character, Follow Camera, Procedural Audio
+  const course = createEndlessCourse(textures, physics);
   scene.add(course.group);
 
   const character = new MouseWheelCharacter(textures);
@@ -104,20 +149,44 @@ async function bootstrap(): Promise<void> {
   const camera = new FollowCamera(canvas, initialSize.w / initialSize.h);
   const audio = new SoundEngine();
 
-  // 3. Mutable Run State
+  // 3. Mutable Run & Scoring State
   let phase: GamePhase = 'title';
-  let elapsedRunSec = 0;
+  let hasStartedOnce = false;
   let totalElapsed = 0;
-  let wipeouts = 0;
+  let elapsedRunSec = 0;
+
+  let score = 0;
+  let bestScore = loadStoredNumber(BEST_SCORE_STORAGE_KEY);
+  let bestDistance = loadStoredNumber(BEST_DISTANCE_STORAGE_KEY);
+  let runStartBestScore = bestScore;
+
+  let streakCount = 0;
+  let streakMultiplier = 1.0;
+  let peakMultiplier = 1.0;
+
+  let furthestMeters = 0;
+  let stepsCleared = 0;
   let wedgesCollected = 0;
-  let activeCheckpointIdx = 0;
-  let wipeoutTimer = 0;
+  let pinsKnocked = 0;
+  let tumbles = 0;
+
+  let currentZoneName = 'Start Plaza';
+  let currentTier = 0;
+  let highestTierReached = 0;
+  let currentSegmentIndex = 0;
+
+  let lastSafePos: Vec3 = { ...course.startSpawnPos };
+  let lastSafeYaw = course.startSpawnYaw;
+
+  let stumbleTimer = 0;
+  let forcedTumble = false;
+  let forcedGameOver = false;
+  let gameOverFallTimer = 0;
   let physicsAccumulator = 0;
   let lastCharge = 0;
-  let forcedWipeout = false;
-  let victoryConfettiTimer = 0;
   let pendingTouchJumpRelease = false;
   let lastTouchActive = mobile.isTouchActive();
+  let wheelState: WheelPhysicsState = physics.getState();
 
   const keys = {
     forward: false,
@@ -127,6 +196,11 @@ async function bootstrap(): Promise<void> {
     jumpHeld: false,
     jumpJustReleased: false,
   };
+
+  // Scratch vectors to avoid per-frame allocations
+  const headWorldPos = new THREE.Vector3();
+  const popupWorldVec = new THREE.Vector3();
+  const titleLookTarget = new THREE.Vector3();
 
   function clearInputKeys(): void {
     keys.forward = false;
@@ -188,87 +262,272 @@ async function bootstrap(): Promise<void> {
     mobile.setVisible(phase === 'playing' && !ui.isTuningOpen());
   }
 
-  function respawnAtCheckpoint(index: number): void {
-    const clampedIdx = Math.max(0, Math.min(course.checkpoints.length - 1, index));
-    const cp = course.checkpoints[clampedIdx];
-    activeCheckpointIdx = clampedIdx;
-    forcedWipeout = false;
-    wipeoutTimer = 0;
-    lastCharge = 0;
-    physicsAccumulator = 0;
-    clearInputKeys();
-    mobile.reset();
-
-    physics.setFallY(cp.fallY);
-    physics.respawn(cp.spawnPos, cp.spawnYaw);
-    character.reset();
-    camera.resetBehind(cp.spawnYaw, cp.spawnPos);
+  function persistRecords(): void {
+    if (score > bestScore) {
+      bestScore = score;
+    }
+    if (furthestMeters > bestDistance) {
+      bestDistance = furthestMeters;
+    }
+    saveStoredNumber(BEST_SCORE_STORAGE_KEY, bestScore);
+    saveStoredNumber(BEST_DISTANCE_STORAGE_KEY, bestDistance);
   }
 
-  function triggerWipeout(reason: 'tipped' | 'fell', pos: Vec3, isForced = false): void {
-    if (phase === 'wipeout') return;
-    phase = 'wipeout';
-    forcedWipeout = isForced;
-    wipeouts += 1;
-    wipeoutTimer = WIPEOUT_DURATION_SEC;
+  function addScore(points: number): void {
+    if (points <= 0) return;
+    score += points;
+    if (score > bestScore) {
+      bestScore = score;
+    }
+  }
+
+  function incrementStreak(): void {
+    streakCount += 1;
+    streakMultiplier = Math.min(3.0, 1.0 + Math.floor(streakCount / 3) * 0.5);
+    if (streakMultiplier > peakMultiplier) {
+      peakMultiplier = streakMultiplier;
+    }
+  }
+
+  function projectWorldPopupPos(worldPos?: Vec3): { x: number; y: number } | undefined {
+    if (worldPos) {
+      popupWorldVec.set(worldPos.x, worldPos.y + 0.9, worldPos.z);
+    } else {
+      character.getMouseHeadWorldPos(popupWorldVec);
+      popupWorldVec.y += 0.35;
+    }
+    const projected = camera.projectToScreen(popupWorldVec);
+    return projected.visible ? { x: projected.x, y: projected.y } : undefined;
+  }
+
+  function resetRunMetrics(): void {
+    elapsedRunSec = 0;
+    score = 0;
+    runStartBestScore = bestScore;
+    streakCount = 0;
+    streakMultiplier = 1.0;
+    peakMultiplier = 1.0;
+    furthestMeters = 0;
+    stepsCleared = 0;
+    wedgesCollected = 0;
+    pinsKnocked = 0;
+    tumbles = 0;
+    currentZoneName = 'Start Plaza';
+    currentTier = 0;
+    highestTierReached = 0;
+    currentSegmentIndex = 0;
+    stumbleTimer = 0;
+    forcedTumble = false;
+    forcedGameOver = false;
+    gameOverFallTimer = 0;
     lastCharge = 0;
+    physicsAccumulator = 0;
+  }
+
+  function placeAtStartPlaza(): void {
+    lastSafePos = { ...course.startSpawnPos };
+    lastSafeYaw = course.startSpawnYaw;
+    clearInputKeys();
+    mobile.reset();
+    physics.setFallY(course.startFallY);
+    physics.respawn(course.startSpawnPos, course.startSpawnYaw);
+    wheelState = physics.getState();
+    character.reset();
+    camera.resetBehind(course.startSpawnYaw, course.startSpawnPos);
+  }
+
+  function triggerTumble(pos: Vec3, isForced = false): void {
+    if (phase !== 'playing') return;
+    phase = 'stumbling';
+    stumbleTimer = STUMBLE_DURATION_SEC;
+    forcedTumble = isForced;
+
+    score = Math.max(0, score - TUMBLE_PENALTY_PTS);
+    streakCount = 0;
+    streakMultiplier = 1.0;
+    tumbles += 1;
+    lastCharge = 0;
+
     keys.jumpHeld = false;
     keys.jumpJustReleased = false;
     pendingTouchJumpRelease = false;
     mobile.reset();
     syncMobileVisibility();
 
-    audio.playWipeout();
-    environment.spawnCheeseCrumbs(pos, 28, 1.3);
-    camera.triggerShake(0.55);
-    ui.showBanner(reason === 'tipped' ? 'Tipped Over!' : 'Wiped Out!', 'wipeout', 1000);
+    physics.beginStumbleRecovery(STUMBLE_DURATION_SEC);
+    audio.playTumble();
+    environment.spawnCheeseCrumbs(pos, 22, 1.15);
+    camera.triggerShake(0.35);
+    ui.showBanner(`Tumbled Off! -${TUMBLE_PENALTY_PTS} pts`, 'wipeout', 1200);
+    ui.showScorePopup(
+      `-${TUMBLE_PENALTY_PTS}`,
+      'penalty',
+      projectWorldPopupPos(pos),
+    );
   }
 
-  function startRun(): void {
+  function triggerGameOver(pos: Vec3, isForced = false): void {
+    if (phase === 'gameover') return;
+    phase = 'gameover';
+    forcedGameOver = isForced;
+    stumbleTimer = 0;
+    forcedTumble = false;
+    gameOverFallTimer = 0;
+    lastCharge = 0;
+
+    clearInputKeys();
+    mobile.reset();
+    syncMobileVisibility();
+    camera.exitPointerLock();
+
+    persistRecords();
+    const isNewBest = bestScore > 0 && bestScore > runStartBestScore;
+
+    audio.playGameOver();
+    environment.spawnCheeseCrumbs(pos, 26, 1.25);
+    camera.triggerShake(0.6);
+
+    const stats: GameOverStats = {
+      score,
+      bestScore,
+      isNewBest,
+      distanceMeters: furthestMeters,
+      stepsCleared,
+      wedgesCollected,
+      pinsKnocked,
+      tumbles,
+      elapsedSec: elapsedRunSec,
+      peakMultiplier,
+      zoneName: currentZoneName,
+      tier: currentTier,
+    };
+    ui.showGameOver(stats);
+  }
+
+  function processCourseUpdate(
+    result: EndlessCourseUpdateResult,
+    awardPoints: boolean,
+  ): void {
+    currentZoneName = result.tierInfo.name;
+    currentTier = result.tierInfo.tier;
+    currentSegmentIndex = result.tierInfo.segmentIndex;
+    lastSafePos = { ...result.safeRecoveryPos };
+    lastSafeYaw = result.safeRecoveryYaw;
+    physics.setFallY(result.fallY);
+
+    if (!awardPoints) return;
+
+    let tierJustIncreased = false;
+    if (result.tierInfo.tier > highestTierReached) {
+      highestTierReached = result.tierInfo.tier;
+      tierJustIncreased = true;
+    }
+
+    // 1. Continuous forward distance progress (+10 pts per new whole meter)
+    const wholeMeters = Math.max(0, Math.floor(result.forwardProgressMeters));
+    if (wholeMeters > furthestMeters) {
+      const deltaMeters = wholeMeters - furthestMeters;
+      furthestMeters = wholeMeters;
+      if (furthestMeters > bestDistance) {
+        bestDistance = furthestMeters;
+      }
+      addScore(deltaMeters * DISTANCE_PTS_PER_METER);
+    }
+
+    // 2. Steps / platforms / ramps cleared (+50 or +85 on gap landing, scaled by multiplier)
+    for (let i = 0; i < result.newSteps.length; i++) {
+      const step = result.newSteps[i];
+      stepsCleared += 1;
+      incrementStreak();
+      const basePts = step.isGapLanding
+        ? STEP_BASE_PTS + GAP_HOP_BONUS_PTS
+        : STEP_BASE_PTS;
+      const pts = Math.round(basePts * streakMultiplier);
+      addScore(pts);
+      audio.playStepScore(streakMultiplier);
+      const label = step.isGapLanding ? `+${pts} Gap Hop!` : `+${pts} Step!`;
+      const variant: ScorePopupVariant = step.isGapLanding ? 'bonus' : 'positive';
+      ui.showScorePopup(label, variant, projectWorldPopupPos(step.worldPos));
+    }
+
+    // 3. Segment milestone gates (+150 * multiplier)
+    for (let i = 0; i < result.newMilestones.length; i++) {
+      const ms = result.newMilestones[i];
+      incrementStreak();
+      const pts = Math.round(MILESTONE_BASE_PTS * streakMultiplier);
+      addScore(pts);
+      audio.playCheckpoint();
+      environment.spawnCheckpointSparkles(ms.worldPos);
+      ui.showScorePopup(`+${pts} Milestone!`, 'bonus', projectWorldPopupPos(ms.worldPos));
+
+      if (tierJustIncreased) {
+        tierJustIncreased = false;
+        ui.showBanner(
+          `Tier ${result.tierInfo.tier}: ${ms.name} • +${pts} pts`,
+          'tier',
+          2400,
+        );
+      } else {
+        ui.showBanner(`${ms.name} • +${pts} pts`, 'checkpoint', 2000);
+      }
+    }
+
+    if (tierJustIncreased) {
+      ui.showBanner(
+        `Tier ${result.tierInfo.tier}: ${result.tierInfo.name}!`,
+        'tier',
+        2400,
+      );
+    }
+
+    // 4. Golden Swiss cheese wedges (+100 * multiplier)
+    for (let i = 0; i < result.newWedges.length; i++) {
+      const wedge = result.newWedges[i];
+      wedgesCollected += 1;
+      incrementStreak();
+      const pts = Math.round(WEDGE_BASE_PTS * streakMultiplier);
+      addScore(pts);
+      audio.playCollectWedge();
+      environment.spawnCheeseCrumbs(wedge.worldPos, 10, 0.8);
+      ui.showScorePopup(`+${pts} 🧀`, 'bonus', projectWorldPopupPos(wedge.worldPos));
+    }
+
+    // 5. Knockable bowling pins (+40 * multiplier)
+    for (let i = 0; i < result.newPins.length; i++) {
+      const pin = result.newPins[i];
+      pinsKnocked += 1;
+      const pts = Math.round(PIN_BASE_PTS * streakMultiplier);
+      addScore(pts);
+      audio.playPinStrike();
+      ui.showScorePopup(`+${pts} 🎳`, 'positive', projectWorldPopupPos(pin.worldPos));
+    }
+  }
+
+  function startRun(resetCourseChunks: boolean): void {
     audio.unlock();
-    const cp0 = course.checkpoints[0];
+    if (ui.isTuningOpen()) {
+      ui.toggleTuningPanel(false);
+    }
+    if (resetCourseChunks) {
+      course.reset();
+    }
+    resetRunMetrics();
+    placeAtStartPlaza();
     phase = 'playing';
-    elapsedRunSec = 0;
-    wipeouts = 0;
-    wedgesCollected = 0;
-    activeCheckpointIdx = 0;
-    victoryConfettiTimer = 0;
+    hasStartedOnce = true;
 
-    for (let i = 0; i < course.checkpoints.length; i++) {
-      const cp = course.checkpoints[i];
-      cp.activated = i === 0;
-      if (i === 0) cp.activateVisual();
-    }
-    for (const wedge of course.collectibles) {
-      wedge.collected = false;
-    }
-    course.resetDynamicProps();
-
-    respawnAtCheckpoint(0);
     ui.showPlaying();
     syncMobileVisibility();
-    camera.resetBehind(cp0.spawnYaw, cp0.spawnPos);
     if (!mobile.isTouchActive()) {
       camera.requestPointerLock();
     }
   }
 
-  function manualRespawn(): void {
-    if (phase !== 'playing' && phase !== 'wipeout') return;
-    audio.unlock();
-    respawnAtCheckpoint(activeCheckpointIdx);
-    phase = 'playing';
-    syncMobileVisibility();
-    ui.showBanner('Respawned', 'info', 1200);
-  }
-
-  function restartCourse(): void {
-    audio.unlock();
-    if (ui.isTuningOpen()) {
-      ui.toggleTuningPanel(false);
-    }
-    startRun();
-    ui.showBanner('Run Restarted', 'info', 1400);
+  function restartRun(): void {
+    if (phase === 'title') return;
+    persistRecords();
+    startRun(true);
+    ui.showBanner('New Endless Run!', 'info', 1400);
   }
 
   function toggleMute(): void {
@@ -280,13 +539,10 @@ async function bootstrap(): Promise<void> {
   // 4. Initialize UI with Live Tuning & Action Callbacks
   ui = new GameUI(physics.getConfig(), {
     onPlay: () => {
-      startRun();
+      startRun(hasStartedOnce);
     },
-    onRespawn: () => {
-      manualRespawn();
-    },
-    onRestartCourse: () => {
-      restartCourse();
+    onRestartRun: () => {
+      restartRun();
     },
     onToggleMute: () => {
       toggleMute();
@@ -308,19 +564,15 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  // 5. Initial Placement at Checkpoint 0 & Title State
-  const cp0 = course.checkpoints[0];
-  cp0.activated = true;
-  cp0.activateVisual();
-  respawnAtCheckpoint(0);
+  // 5. Initial Placement at Start Plaza & Title Screen
+  placeAtStartPlaza();
   lastTouchActive = mobile.isTouchActive();
   ui.setTouchMode(lastTouchActive);
   ui.setMuted(audio.isMuted());
-  ui.showTitle();
+  ui.showTitle(bestScore, bestDistance);
   syncMobileVisibility();
 
   // Settle initial wheel state cleanly onto Start Plaza deck before frame 1
-  let wheelState: WheelPhysicsState = physics.getState();
   for (let i = 0; i < 6; i++) {
     wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
   }
@@ -383,16 +635,19 @@ async function bootstrap(): Promise<void> {
         toggleMute();
         return;
       }
-      if (e.code === 'KeyR' && (phase === 'playing' || phase === 'wipeout')) {
+      if (
+        e.code === 'KeyR' &&
+        (phase === 'playing' || phase === 'stumbling' || phase === 'gameover')
+      ) {
         e.preventDefault();
-        manualRespawn();
+        restartRun();
         return;
       }
     }
 
     if (editable) return;
 
-    if (phase === 'playing' || phase === 'wipeout') {
+    if (phase === 'playing' || phase === 'stumbling') {
       audio.unlock();
     }
 
@@ -418,7 +673,7 @@ async function bootstrap(): Promise<void> {
         keys.right = true;
         break;
       case 'Space':
-        if (phase === 'playing' || phase === 'wipeout') {
+        if (phase === 'playing' || phase === 'stumbling') {
           e.preventDefault();
         }
         if (phase === 'playing' && !e.repeat) {
@@ -465,75 +720,74 @@ async function bootstrap(): Promise<void> {
       getState: () => ({
         phase,
         elapsedRunSec,
-        wipeouts,
+        score,
+        bestScore,
+        bestDistance,
+        streakCount,
+        streakMultiplier,
+        peakMultiplier,
+        distanceMeters: furthestMeters,
+        stepsCleared,
         wedgesCollected,
-        totalWedges: course.totalCollectibles,
-        activeCheckpointIdx,
-        sectionName: course.checkpoints[activeCheckpointIdx]?.name ?? 'Start Plaza',
+        pinsKnocked,
+        tumbles,
+        zoneName: currentZoneName,
+        tier: currentTier,
+        segmentIndex: currentSegmentIndex,
+        courseStats: course.getStats(),
         isTouchActive: mobile.isTouchActive(),
         wheel: physics.getState(),
         config: physics.getConfig(),
       }),
-      teleportToCheckpoint: (index: number) => {
-        const clampedIdx = Math.max(0, Math.min(course.checkpoints.length - 1, Math.floor(index)));
-        for (let i = 0; i <= clampedIdx; i++) {
-          course.checkpoints[i].activated = true;
-          course.checkpoints[i].activateVisual();
-        }
-        respawnAtCheckpoint(clampedIdx);
-        if (phase !== 'playing') {
-          phase = 'playing';
-          ui.showPlaying();
-        }
-        syncMobileVisibility();
-        wheelState = physics.getState();
-        const cp = course.checkpoints[clampedIdx];
-        return {
-          index: clampedIdx,
-          name: cp.name,
-          spawnPos: { ...cp.spawnPos },
-        };
+      startGame: () => {
+        startRun(hasStartedOnce);
       },
-      teleportToFinish: () => {
-        const lastCpIdx = course.checkpoints.length - 1;
-        for (let i = 0; i <= lastCpIdx; i++) {
-          course.checkpoints[i].activated = true;
-          course.checkpoints[i].activateVisual();
-        }
-        activeCheckpointIdx = lastCpIdx;
-        const lastCp = course.checkpoints[lastCpIdx];
-        const fz = course.finishZone.position;
-        const targetPos: Vec3 = { x: fz.x, y: fz.y + 0.05, z: fz.z };
-        forcedWipeout = false;
-        wipeoutTimer = 0;
+      teleportToSegment: (segmentIndex: number) => {
+        const dest = course.teleportToSegment(Math.max(0, Math.floor(segmentIndex)));
+        currentZoneName = dest.name;
+        currentSegmentIndex = dest.segmentIndex;
+        lastSafePos = { ...dest.spawnPos };
+        lastSafeYaw = dest.spawnYaw;
+        stumbleTimer = 0;
+        forcedTumble = false;
+        forcedGameOver = false;
+        gameOverFallTimer = 0;
+        physicsAccumulator = 0;
         clearInputKeys();
         mobile.reset();
-        physics.setFallY(lastCp.fallY);
-        physics.respawn(targetPos, 0);
+
+        physics.setFallY(dest.fallY);
+        physics.respawn(dest.spawnPos, dest.spawnYaw);
         character.reset();
-        camera.resetBehind(0, targetPos);
-        phase = 'playing';
-        ui.showPlaying();
-        syncMobileVisibility();
-        wheelState = physics.getState();
-      },
-      triggerTestWipeout: () => {
-        if (phase === 'title' || phase === 'victory') {
+        camera.resetBehind(dest.spawnYaw, dest.spawnPos);
+
+        if (phase !== 'playing') {
           phase = 'playing';
+          hasStartedOnce = true;
           ui.showPlaying();
         }
-        const st = physics.getState();
-        triggerWipeout('tipped', st.position, true);
+        syncMobileVisibility();
+        wheelState = physics.getState();
+        return dest;
       },
-      startGame: () => {
-        startRun();
+      triggerTestTumble: () => {
+        if (phase === 'title' || phase === 'gameover') {
+          phase = 'playing';
+          hasStartedOnce = true;
+          ui.showPlaying();
+        }
+        triggerTumble(physics.getState().position, true);
+      },
+      triggerTestSkyFall: () => {
+        if (phase === 'title') {
+          phase = 'playing';
+          hasStartedOnce = true;
+          ui.showPlaying();
+        }
+        triggerGameOver(physics.getState().position, true);
       },
     };
   }
-
-  // Scratch vectors to avoid per-frame allocations
-  const headWorldPos = new THREE.Vector3();
-  const titleLookTarget = new THREE.Vector3();
 
   // 8. Main Fixed-Timestep Animation Loop
   let prevTimeMs = performance.now();
@@ -546,21 +800,19 @@ async function bootstrap(): Promise<void> {
     const frameDt = Math.max(0.0001, Math.min(rawDt, MAX_FRAME_DT));
     totalElapsed += frameDt;
 
-    // Dynamically sync UI touch layout when a hybrid device or DevTools triggers first touch
     syncTouchMode();
 
     if (phase === 'title') {
-      // Keep physics alive at rest on Start Plaza so wheel & props stay grounded
       physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
       while (physicsAccumulator >= FIXED_DT) {
         wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
         physicsAccumulator -= FIXED_DT;
       }
 
-      // Scenic sunlit camera orbit framing mouse + Start Plaza + sky course ahead
+      // Scenic sunlit camera orbit framing mouse + Start Plaza + endless sky course ahead
       const orbitAngle = 0.42 + Math.sin(totalElapsed * 0.24) * 0.52;
       const orbitRadius = 6.4;
-      const anchor = cp0.spawnPos;
+      const anchor = course.startSpawnPos;
       camera.camera.position.set(
         anchor.x + Math.sin(orbitAngle) * orbitRadius,
         anchor.y + 2.15 + Math.sin(totalElapsed * 0.42) * 0.22,
@@ -606,112 +858,103 @@ async function bootstrap(): Promise<void> {
           }
         }
 
-        if (wheelState.isWipedOut) {
-          triggerWipeout(wheelState.wipeoutReason ?? 'fell', wheelState.position, false);
+        // Sky-fall ALWAYS takes priority over wheel tip-over
+        if (wheelState.fellFromSky) {
+          triggerGameOver(wheelState.position, false);
+          break;
+        }
+        if (wheelState.tippedOver) {
+          triggerTumble(wheelState.position, false);
+          break;
+        }
+      }
+    } else if (phase === 'stumbling') {
+      elapsedRunSec += frameDt;
+      physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
+
+      while (physicsAccumulator >= FIXED_DT && phase === 'stumbling') {
+        wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
+        physicsAccumulator -= FIXED_DT;
+
+        // If the tumbling wheel rolls off an edge into the sky, end the run!
+        if (wheelState.fellFromSky) {
+          triggerGameOver(wheelState.position, false);
           break;
         }
       }
 
-      // Checkpoints, Collectibles & Finish Zone (only while still playing)
-      if (phase === 'playing') {
-        const pos = wheelState.position;
-
-        // Checkpoints
-        for (let i = 0; i < course.checkpoints.length; i++) {
-          const cp = course.checkpoints[i];
-          if (!cp.activated && dist3(pos, cp.triggerPos) <= cp.triggerRadius) {
-            cp.activated = true;
-            cp.activateVisual();
-            activeCheckpointIdx = i;
-            physics.setFallY(cp.fallY);
-            audio.playCheckpoint();
-            environment.spawnCheckpointSparkles(cp.triggerPos);
-            ui.showBanner(`Checkpoint: ${cp.name}`, 'checkpoint', 2200);
-          }
-        }
-
-        // Collectible Golden Swiss Cheese Wedges
-        for (let i = 0; i < course.collectibles.length; i++) {
-          const wedge = course.collectibles[i];
-          if (!wedge.collected && dist3(pos, wedge.position) <= COLLECTIBLE_PICKUP_RADIUS) {
-            wedge.collected = true;
-            wedge.collectVisual();
-            wedgesCollected += 1;
-            audio.playCollectWedge();
-            environment.spawnCheeseCrumbs(wedge.position, 10, 0.8);
-          }
-        }
-
-        // Summit Finish Zone
-        if (dist3(pos, course.finishZone.position) <= course.finishZone.radius) {
-          phase = 'victory';
-          victoryConfettiTimer = 1.8;
-          clearInputKeys();
-          mobile.reset();
+      if (phase === 'stumbling') {
+        stumbleTimer -= frameDt;
+        if (stumbleTimer <= 0) {
+          forcedTumble = false;
+          physics.recoverOnWheel(lastSafePos, lastSafeYaw);
+          wheelState = physics.getState();
+          audio.playGetUp();
+          phase = 'playing';
           syncMobileVisibility();
-          camera.exitPointerLock();
-          audio.playVictory();
-          environment.spawnVictoryConfetti(course.finishZone.position);
-          ui.showVictory(
-            elapsedRunSec,
-            wipeouts,
-            wedgesCollected,
-            course.totalCollectibles,
-          );
         }
       }
-    } else if (phase === 'wipeout') {
-      // Keep tumbling cheese wheel & dynamic props alive during wipeout pause
-      physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
-      while (physicsAccumulator >= FIXED_DT) {
-        wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
-        physicsAccumulator -= FIXED_DT;
+    } else if (phase === 'gameover') {
+      gameOverFallTimer += frameDt;
+      if (gameOverFallTimer < GAMEOVER_FALL_SIM_SEC) {
+        physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
+        while (physicsAccumulator >= FIXED_DT) {
+          wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
+          physicsAccumulator -= FIXED_DT;
+        }
       }
-
-      wipeoutTimer -= frameDt;
-      if (wipeoutTimer <= 0) {
-        respawnAtCheckpoint(activeCheckpointIdx);
-        wheelState = physics.getState();
-        phase = 'playing';
-        syncMobileVisibility();
-      }
-    } else if (phase === 'victory') {
-      // Gentle celebratory orbit around Summit Arch + periodic confetti bursts
-      physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
-      while (physicsAccumulator >= FIXED_DT) {
-        wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
-        physicsAccumulator -= FIXED_DT;
-      }
-
-      victoryConfettiTimer -= frameDt;
-      if (victoryConfettiTimer <= 0) {
-        victoryConfettiTimer = 2.4;
-        environment.spawnVictoryConfetti(course.finishZone.position);
-      }
-
-      const fz = course.finishZone.position;
-      const vAngle = totalElapsed * 0.36;
-      camera.camera.position.set(
-        fz.x + Math.sin(vAngle) * 7.8,
-        fz.y + 3.1 + Math.sin(totalElapsed * 0.5) * 0.25,
-        fz.z + Math.cos(vAngle) * 7.8,
-      );
-      titleLookTarget.set(fz.x, fz.y + 0.9, fz.z);
-      camera.camera.lookAt(titleLookTarget);
     }
 
-    // Update character visual state (inject wipeout animation flag for forced QA wipeout)
-    const characterState: WheelPhysicsState =
-      phase === 'wipeout' && forcedWipeout
-        ? { ...wheelState, isWipedOut: true, animState: 'wipeout', wipeoutReason: 'tipped' }
-        : wheelState;
+    // Stream & evaluate endless course chunks, steps, milestones, wedges & pins
+    const courseResult = course.update(
+      frameDt,
+      totalElapsed,
+      wheelState.position,
+      phase === 'playing' && wheelState.grounded,
+    );
+    if (phase === 'playing' || phase === 'stumbling') {
+      processCourseUpdate(courseResult, phase === 'playing');
+    }
+
+    // Build character visual state (preserve forced QA animation flags if needed)
+    let characterState: WheelPhysicsState = wheelState;
+    if (phase === 'gameover' && forcedGameOver) {
+      characterState = {
+        ...wheelState,
+        fellFromSky: true,
+        isWipedOut: true,
+        wipeoutReason: 'fell',
+        animState: 'wipeout',
+      };
+    } else if (
+      phase === 'stumbling' &&
+      forcedTumble &&
+      wheelState.animState !== 'stumble' &&
+      wheelState.animState !== 'recovering'
+    ) {
+      const progress = Math.min(
+        1,
+        Math.max(0, 1 - stumbleTimer / STUMBLE_DURATION_SEC),
+      );
+      characterState = {
+        ...wheelState,
+        tippedOver: true,
+        isWipedOut: true,
+        wipeoutReason: 'tipped',
+        recoveryProgress: progress,
+        animState: progress < 0.55 ? 'stumble' : 'recovering',
+      };
+    }
 
     character.update(frameDt, totalElapsed, characterState);
-    course.update(frameDt, totalElapsed);
     environment.update(frameDt, totalElapsed, wheelState.position);
 
-    if (phase === 'playing' || phase === 'wipeout') {
-      camera.update(frameDt, wheelState, phase === 'playing');
+    if (
+      phase === 'playing' ||
+      phase === 'stumbling' ||
+      (phase === 'gameover' && gameOverFallTimer < GAMEOVER_FALL_SIM_SEC)
+    ) {
+      camera.update(frameDt, characterState, phase === 'playing');
     }
 
     const isActivelyPlaying = phase === 'playing';
@@ -734,11 +977,16 @@ async function bootstrap(): Promise<void> {
 
     ui.updateHud({
       phase,
-      sectionName: course.checkpoints[activeCheckpointIdx]?.name ?? 'Start Plaza',
+      zoneName: currentZoneName,
+      tier: currentTier,
+      distanceMeters: furthestMeters,
+      score,
+      bestScore,
+      streakMultiplier,
       elapsedSec: elapsedRunSec,
-      wipeouts,
+      tumbles,
       wedgesCollected,
-      totalWedges: course.totalCollectibles,
+      stepsCleared,
       speed: wheelState.speed,
       chargeRatio: isActivelyPlaying ? wheelState.chargeRatio : 0,
       grounded: wheelState.grounded,

@@ -489,6 +489,323 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Crisp warm marimba / wood-chime ping that rises subtly in pitch with streak multiplier.
+   */
+  public playStepScore(multiplier: number): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const m = clamp(multiplier, 1, 3);
+    // Rises smoothly from 1.0x up to ~a fifth higher at 3.0x
+    const pitchScale = Math.pow(2, ((m - 1) * 3.5) / 12);
+    const baseFreq = 587.33 * pitchScale; // D5 base
+
+    // Warm marimba fundamental
+    const fund = this.ctx.createOscillator();
+    const fundGain = this.ctx.createGain();
+    fund.type = 'sine';
+    fund.frequency.setValueAtTime(baseFreq, now);
+    fund.frequency.exponentialRampToValueAtTime(baseFreq * 1.015, now + 0.035);
+
+    fundGain.gain.setValueAtTime(0.0001, now);
+    fundGain.gain.linearRampToValueAtTime(0.145, now + 0.006);
+    fundGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+
+    fund.connect(fundGain);
+    fundGain.connect(this.masterGain);
+    fund.start(now);
+    fund.stop(now + 0.23);
+
+    // Woody 4th harmonic mallet click overtone
+    const wood = this.ctx.createOscillator();
+    const woodGain = this.ctx.createGain();
+    wood.type = 'triangle';
+    wood.frequency.setValueAtTime(baseFreq * 2.0, now);
+
+    woodGain.gain.setValueAtTime(0.0001, now);
+    woodGain.gain.linearRampToValueAtTime(0.06, now + 0.004);
+    woodGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+    wood.connect(woodGain);
+    woodGain.connect(this.masterGain);
+    wood.start(now);
+    wood.stop(now + 0.09);
+  }
+
+  /**
+   * Satisfying percussive wooden bowling pin clatter!
+   */
+  public playPinStrike(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const knocks = [
+      { offset: 0.0, freq: 860, dur: 0.065, amp: 0.16 },
+      { offset: 0.036, freq: 1120, dur: 0.055, amp: 0.13 },
+      { offset: 0.074, freq: 720, dur: 0.06, amp: 0.11 },
+      { offset: 0.118, freq: 980, dur: 0.05, amp: 0.085 },
+    ];
+
+    for (const k of knocks) {
+      const t = now + k.offset;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(k.freq, t);
+      osc.frequency.exponentialRampToValueAtTime(k.freq * 0.68, t + k.dur);
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(k.freq * 1.15, t);
+      filter.Q.setValueAtTime(3.6, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(k.amp, t + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + k.dur);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + k.dur + 0.015);
+    }
+
+    // Short crisp wooden clack burst
+    if (this.noiseBuffer) {
+      const clack = this.ctx.createBufferSource();
+      clack.buffer = this.noiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1650, now);
+      bp.Q.setValueAtTime(1.8, now);
+
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.14, now + 0.004);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+      clack.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.masterGain);
+      clack.start(now, Math.random() * 0.8, 0.11);
+    }
+  }
+
+  /**
+   * Playful short descending boing/squeak when tumbling off the cheese wheel (distinct from sky fall).
+   */
+  public playTumble(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // 1. Short playful mouse squeak
+    const sq = this.ctx.createOscillator();
+    const sqGain = this.ctx.createGain();
+    sq.type = 'sine';
+    sq.frequency.setValueAtTime(1750, now);
+    sq.frequency.exponentialRampToValueAtTime(2420, now + 0.04);
+    sq.frequency.exponentialRampToValueAtTime(1480, now + 0.1);
+
+    sqGain.gain.setValueAtTime(0.0001, now);
+    sqGain.gain.linearRampToValueAtTime(0.105, now + 0.012);
+    sqGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+
+    sq.connect(sqGain);
+    sqGain.connect(this.masterGain);
+    sq.start(now);
+    sq.stop(now + 0.12);
+
+    // 2. Springy descending comic boing
+    const boingStart = now + 0.04;
+    const boing = this.ctx.createOscillator();
+    const boingLfo = this.ctx.createOscillator();
+    const boingLfoGain = this.ctx.createGain();
+    const boingGain = this.ctx.createGain();
+
+    boing.type = 'triangle';
+    boing.frequency.setValueAtTime(410, boingStart);
+    boing.frequency.exponentialRampToValueAtTime(165, boingStart + 0.28);
+
+    boingLfo.type = 'sine';
+    boingLfo.frequency.setValueAtTime(22, boingStart);
+    boingLfoGain.gain.setValueAtTime(34, boingStart);
+    boingLfoGain.gain.exponentialRampToValueAtTime(6, boingStart + 0.28);
+
+    boingLfo.connect(boingLfoGain);
+    boingLfoGain.connect(boing.frequency);
+
+    boingGain.gain.setValueAtTime(0.0001, boingStart);
+    boingGain.gain.linearRampToValueAtTime(0.15, boingStart + 0.015);
+    boingGain.gain.exponentialRampToValueAtTime(0.0001, boingStart + 0.3);
+
+    boing.connect(boingGain);
+    boingGain.connect(this.masterGain);
+    boing.start(boingStart);
+    boingLfo.start(boingStart);
+    boing.stop(boingStart + 0.32);
+    boingLfo.stop(boingStart + 0.32);
+
+    // 3. Soft padded deck flop
+    const flopTime = now + 0.12;
+    const flop = this.ctx.createOscillator();
+    const flopGain = this.ctx.createGain();
+    flop.type = 'sine';
+    flop.frequency.setValueAtTime(155, flopTime);
+    flop.frequency.exponentialRampToValueAtTime(62, flopTime + 0.12);
+
+    flopGain.gain.setValueAtTime(0.0001, flopTime);
+    flopGain.gain.linearRampToValueAtTime(0.14, flopTime + 0.008);
+    flopGain.gain.exponentialRampToValueAtTime(0.0001, flopTime + 0.13);
+
+    flop.connect(flopGain);
+    flopGain.connect(this.masterGain);
+    flop.start(flopTime);
+    flop.stop(flopTime + 0.14);
+  }
+
+  /**
+   * Cheerful little upward pop chirp when remounting the wheel.
+   */
+  public playGetUp(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // Bouncy upward hop pop
+    const hop = this.ctx.createOscillator();
+    const hopGain = this.ctx.createGain();
+    hop.type = 'triangle';
+    hop.frequency.setValueAtTime(310, now);
+    hop.frequency.exponentialRampToValueAtTime(660, now + 0.095);
+
+    hopGain.gain.setValueAtTime(0.0001, now);
+    hopGain.gain.linearRampToValueAtTime(0.14, now + 0.01);
+    hopGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+    hop.connect(hopGain);
+    hopGain.connect(this.masterGain);
+    hop.start(now);
+    hop.stop(now + 0.13);
+
+    // Cheerful two-note mini chirp (E5 -> A5)
+    const chirps = [
+      { freq: 659.25, delay: 0.055, dur: 0.11, amp: 0.11 },
+      { freq: 880.0, delay: 0.11, dur: 0.18, amp: 0.13 },
+    ];
+    for (const c of chirps) {
+      const t = now + c.delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(c.freq, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(c.amp, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + c.dur);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + c.dur + 0.02);
+    }
+  }
+
+  /**
+   * Dramatic falling whistle + soft cloud thud when falling from the sky.
+   */
+  public playGameOver(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // 1. Dramatic descending cartoon sky-fall whistle
+    const whistle = this.ctx.createOscillator();
+    const whistleFilter = this.ctx.createBiquadFilter();
+    const whistleGain = this.ctx.createGain();
+    whistle.type = 'sine';
+    whistle.frequency.setValueAtTime(1180, now);
+    whistle.frequency.exponentialRampToValueAtTime(520, now + 0.28);
+    whistle.frequency.exponentialRampToValueAtTime(175, now + 0.62);
+
+    whistleFilter.type = 'lowpass';
+    whistleFilter.frequency.setValueAtTime(2200, now);
+    whistleFilter.frequency.exponentialRampToValueAtTime(480, now + 0.62);
+
+    whistleGain.gain.setValueAtTime(0.0001, now);
+    whistleGain.gain.linearRampToValueAtTime(0.14, now + 0.04);
+    whistleGain.gain.setValueAtTime(0.125, now + 0.42);
+    whistleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.64);
+
+    whistle.connect(whistleFilter);
+    whistleFilter.connect(whistleGain);
+    whistleGain.connect(this.masterGain);
+    whistle.start(now);
+    whistle.stop(now + 0.66);
+
+    // Soft wind-rush air layer during descent
+    if (this.noiseBuffer) {
+      const wind = this.ctx.createBufferSource();
+      wind.buffer = this.noiseBuffer;
+
+      const windBp = this.ctx.createBiquadFilter();
+      windBp.type = 'bandpass';
+      windBp.frequency.setValueAtTime(950, now);
+      windBp.frequency.exponentialRampToValueAtTime(240, now + 0.62);
+      windBp.Q.setValueAtTime(1.4, now);
+
+      const windGain = this.ctx.createGain();
+      windGain.gain.setValueAtTime(0.0001, now);
+      windGain.gain.linearRampToValueAtTime(0.075, now + 0.08);
+      windGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.64);
+
+      wind.connect(windBp);
+      windBp.connect(windGain);
+      windGain.connect(this.masterGain);
+      wind.start(now, Math.random() * 0.8, 0.66);
+    }
+
+    // 2. Soft puffy cloud thud at bottom of fall
+    const cloudTime = now + 0.56;
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(112, cloudTime);
+    thud.frequency.exponentialRampToValueAtTime(38, cloudTime + 0.24);
+
+    thudGain.gain.setValueAtTime(0.0001, cloudTime);
+    thudGain.gain.linearRampToValueAtTime(0.24, cloudTime + 0.015);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, cloudTime + 0.28);
+
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(cloudTime);
+    thud.stop(cloudTime + 0.3);
+
+    if (this.noiseBuffer) {
+      const poof = this.ctx.createBufferSource();
+      poof.buffer = this.noiseBuffer;
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(420, cloudTime);
+      lp.frequency.exponentialRampToValueAtTime(120, cloudTime + 0.26);
+
+      const poofGain = this.ctx.createGain();
+      poofGain.gain.setValueAtTime(0.0001, cloudTime);
+      poofGain.gain.linearRampToValueAtTime(0.16, cloudTime + 0.018);
+      poofGain.gain.exponentialRampToValueAtTime(0.0001, cloudTime + 0.28);
+
+      poof.connect(lp);
+      lp.connect(poofGain);
+      poofGain.connect(this.masterGain);
+      poof.start(cloudTime, Math.random() * 0.8, 0.3);
+    }
+  }
+
   private isReady(): boolean {
     return this.initialized && this.ctx !== null && this.ctx.state === 'running';
   }

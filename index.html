@@ -34,20 +34,28 @@
             class="mb-2 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-3 sm:px-3.5 sm:text-xs"
           >
             <span>🧀</span>
-            <span>3D Balance Platformer</span>
+            <span>Endless 3D Balance Platformer</span>
           </div>
           <h1
             class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-4xl font-black tracking-tight text-transparent drop-shadow-[0_3px_14px_rgba(245,158,11,0.35)] sm:text-5xl"
           >
             SkyWheel
           </h1>
-          <p class="mx-auto mt-2 max-w-md text-xs leading-relaxed text-amber-100/85 sm:mt-3 sm:text-base">
-            Balance atop a rolling Swiss cheese wheel across a sunlit sky-high wooden course.
+          <p class="mx-auto mt-2 max-w-md text-xs leading-relaxed text-amber-100/85 sm:mt-3 sm:text-sm">
+            Roll endlessly across the sky as the wooden course gets harder. Tumbling off the cheese
+            wheel costs points — only falling from the sky ends your run!
           </p>
 
           <div
+            id="title-best-score"
+            class="mt-3 hidden inline-flex items-center gap-2 rounded-full border border-amber-300/45 bg-amber-400/15 px-3.5 py-1 text-xs font-extrabold tracking-wide text-amber-200 shadow-inner sm:text-sm"
+          >
+            🏆 Best: 0
+          </div>
+
+          <div
             id="controls-grid"
-            class="controls-grid mt-4 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-6 sm:grid-cols-2 sm:gap-2.5 sm:p-4 sm:text-sm"
+            class="controls-grid mt-4 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-5 sm:grid-cols-2 sm:gap-2.5 sm:p-4 sm:text-sm"
           >
             <div class="flex items-center gap-2">
               <kbd class="kbd-badge shrink-0">Mouse</kbd>
@@ -65,7 +73,7 @@
                 <kbd class="kbd-badge">A</kbd>
                 <kbd class="kbd-badge">D</kbd>
               </span>
-              <span>Steer (Don't Tip!)</span>
+              <span>Carve &amp; Steer</span>
             </div>
             <div class="flex items-center gap-2">
               <kbd class="kbd-badge shrink-0">Space</kbd>
@@ -82,62 +90,82 @@
 
           <p id="title-shortcuts-hint" class="mt-3 text-[11px] text-amber-100/70 sm:mt-4 sm:text-xs">
             Press <kbd class="kbd-badge kbd-sm">T</kbd> anytime for live physics tuning •
-            <kbd class="kbd-badge kbd-sm">R</kbd> respawn •
+            <kbd class="kbd-badge kbd-sm">R</kbd> restart •
             <kbd class="kbd-badge kbd-sm">M</kbd> mute
           </p>
         </div>
       </div>
 
-      <!-- Minimal Top HUD -->
+      <!-- Endless Top HUD -->
       <div id="hud" class="pointer-events-none fixed inset-0 z-20 hidden">
         <div
           class="safe-top pointer-events-none fixed inset-x-0 top-0 flex items-start justify-between gap-1.5 sm:gap-2"
         >
-          <div class="hud-top-left pointer-events-auto flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
+          <div
+            class="hud-top-left pointer-events-auto flex min-w-0 flex-1 flex-wrap items-center gap-1 sm:gap-1.5"
+          >
             <div
-              id="section-pill"
-              class="rounded-full border border-amber-300/35 bg-slate-950/72 px-2.5 py-1 text-xs font-bold tracking-wide whitespace-nowrap text-amber-200 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+              id="score-pill"
+              class="rounded-full border border-amber-300/60 bg-amber-950/80 px-2.5 py-1 font-mono text-xs font-black tracking-wide whitespace-nowrap text-amber-200 tabular-nums shadow-[0_4px_16px_rgba(245,158,11,0.28)] backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
             >
-              Start Plaza
+              ⭐ 0
             </div>
             <div
-              id="timer-pill"
-              class="rounded-full border border-white/15 bg-slate-950/72 px-2.5 py-1 font-mono text-xs font-semibold tracking-wider whitespace-nowrap text-white shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+              id="streak-pill"
+              class="streak-pill hidden rounded-full border border-orange-300/65 bg-orange-600/85 px-2 py-1 font-mono text-[11px] font-black tracking-wide whitespace-nowrap text-amber-50 tabular-nums shadow-[0_4px_16px_rgba(249,115,22,0.42)] backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
             >
-              00:00.0
+              🔥 1.5x
             </div>
             <div
-              id="falls-pill"
-              class="rounded-full border border-white/15 bg-slate-950/72 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-amber-100/90 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+              id="best-pill"
+              class="rounded-full border border-amber-300/30 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-bold whitespace-nowrap text-amber-300/95 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
             >
-              Wipeouts: 0
+              🏆 0
+            </div>
+            <div
+              id="zone-pill"
+              class="rounded-full border border-sky-300/30 bg-slate-950/72 px-2.5 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap text-sky-100 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-xs"
+            >
+              Start Plaza • 0m
             </div>
             <div
               id="wedges-pill"
-              class="rounded-full border border-amber-300/35 bg-amber-950/70 px-2.5 py-1 text-xs font-bold whitespace-nowrap text-amber-300 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+              class="rounded-full border border-amber-300/35 bg-amber-950/65 px-2 py-1 font-mono text-[11px] font-bold whitespace-nowrap text-amber-300 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
             >
-              🧀 0/12
+              🧀 0
+            </div>
+            <div
+              id="tumbles-pill"
+              class="rounded-full border border-white/15 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-rose-200/90 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+            >
+              💫 0
+            </div>
+            <div
+              id="timer-pill"
+              class="rounded-full border border-white/15 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-semibold tracking-wider whitespace-nowrap text-white/95 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+            >
+              00:00.0
             </div>
           </div>
 
           <div class="hud-top-right pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               id="mute-btn"
-              class="flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-sm text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
+              class="flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-sm text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
               title="Toggle Audio (M)"
             >
               🔊
             </button>
             <button
               id="reset-btn"
-              class="flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-base font-bold text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
-              title="Respawn at Checkpoint (R)"
+              class="flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-base font-bold text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
+              title="Restart Run (R)"
             >
               ↺
             </button>
             <button
               id="tune-btn"
-              class="flex min-h-[40px] cursor-pointer items-center justify-center gap-1 rounded-full border border-amber-300/35 bg-slate-950/75 px-2.5 text-xs font-bold whitespace-nowrap text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-100 sm:min-h-[42px] sm:gap-1.5 sm:px-3.5 sm:text-sm"
+              class="flex min-h-[38px] cursor-pointer items-center justify-center gap-1 rounded-full border border-amber-300/35 bg-slate-950/75 px-2.5 text-xs font-bold whitespace-nowrap text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-100 sm:min-h-[42px] sm:gap-1.5 sm:px-3.5 sm:text-sm"
               title="Physics Tuning Panel (T)"
             >
               ⚙ Tune
@@ -145,7 +173,14 @@
           </div>
         </div>
 
-        <!-- Contextual Wipeout / Checkpoint Banner -->
+        <!-- Floating Score Popups Layer -->
+        <div
+          id="score-popups"
+          class="pointer-events-none fixed inset-0 z-20 overflow-hidden"
+          aria-live="off"
+        ></div>
+
+        <!-- Contextual Wipeout / Checkpoint / Tier Banner -->
         <div
           id="banner"
           class="banner fixed top-24 left-1/2 z-20 hidden max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-amber-300/45 bg-slate-950/82 px-5 py-2 text-center text-sm font-extrabold tracking-wide text-amber-200 shadow-[0_14px_38px_rgba(15,23,42,0.5)] backdrop-blur-xl sm:top-20 sm:px-6 sm:py-2.5 sm:text-lg"
@@ -170,13 +205,14 @@
           <span class="flex items-center gap-1.5"><kbd class="kbd-badge kbd-sm">W</kbd> roll</span>
           <span class="flex items-center gap-1.5"><kbd class="kbd-badge kbd-sm">S</kbd> reverse</span>
           <span class="flex items-center gap-1.5"
-            ><kbd class="kbd-badge kbd-sm">A</kbd><kbd class="kbd-badge kbd-sm">D</kbd> steer</span
+            ><kbd class="kbd-badge kbd-sm">A</kbd><kbd class="kbd-badge kbd-sm">D</kbd> carve &amp;
+            steer</span
           >
           <span class="flex items-center gap-1.5"
             ><kbd class="kbd-badge kbd-sm">Space</kbd> hold, let go to hop</span
           >
           <span class="flex items-center gap-1.5"
-            ><kbd class="kbd-badge kbd-sm">R</kbd> checkpoint</span
+            ><kbd class="kbd-badge kbd-sm">R</kbd> restart</span
           >
         </div>
       </div>
@@ -223,28 +259,120 @@
         </div>
       </aside>
 
-      <!-- Victory Overlay -->
+      <!-- Game Over Overlay -->
       <div
-        id="victory-overlay"
-        class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/50 p-3 backdrop-blur-sm sm:p-4"
+        id="gameover-overlay"
+        class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm sm:p-4"
       >
         <div
-          class="title-card max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-300/45 bg-slate-950/85 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.6)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:p-8"
+          class="title-card max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-300/45 bg-slate-950/88 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.65)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:p-7"
         >
           <div
-            class="mb-2 inline-flex items-center gap-1.5 rounded-full border border-amber-300/45 bg-amber-400/20 px-3.5 py-1 text-xs font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-3"
+            id="gameover-badge"
+            class="mb-2 inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3.5 py-1 text-[11px] font-extrabold tracking-[0.18em] text-rose-200 uppercase sm:mb-3 sm:text-xs"
           >
-            <span>🏆</span>
-            <span>Course Cleared!</span>
+            FELL FROM THE SKY
           </div>
           <h1
-            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-4xl font-black tracking-tight text-transparent sm:text-5xl"
+            id="gameover-title"
+            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-3xl font-black tracking-tight text-transparent sm:text-4xl"
           >
-            Gouda Job!
+            Game Over!
           </h1>
-          <p id="victory-stats" class="mt-3 text-sm leading-relaxed text-amber-100/90 sm:text-base">
-            Finished in 00:00.0 with 0 wipeouts.
-          </p>
+
+          <div
+            class="mt-4 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left sm:mt-5 sm:gap-2.5 sm:p-4"
+          >
+            <div class="rounded-xl border border-amber-300/25 bg-amber-950/40 px-3 py-2">
+              <div class="text-[10px] font-bold tracking-wider text-amber-200/75 uppercase">
+                Score
+              </div>
+              <div
+                id="go-score"
+                class="mt-0.5 font-mono text-lg font-black text-amber-300 tabular-nums sm:text-xl"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-amber-300/25 bg-amber-950/40 px-3 py-2">
+              <div class="text-[10px] font-bold tracking-wider text-amber-200/75 uppercase">
+                Best Score
+              </div>
+              <div
+                id="go-best"
+                class="mt-0.5 font-mono text-lg font-black text-amber-200 tabular-nums sm:text-xl"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Distance
+              </div>
+              <div
+                id="go-distance"
+                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums sm:text-base"
+              >
+                0m
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Zone Reached
+              </div>
+              <div
+                id="go-zone"
+                class="mt-0.5 truncate text-xs font-bold text-sky-200 sm:text-sm"
+              >
+                Start Plaza
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Steps Cleared
+              </div>
+              <div
+                id="go-steps"
+                class="mt-0.5 font-mono text-sm font-bold text-emerald-200 tabular-nums sm:text-base"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Cheese Wedges
+              </div>
+              <div
+                id="go-wedges"
+                class="mt-0.5 font-mono text-sm font-bold text-amber-300 tabular-nums sm:text-base"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Tumbles
+              </div>
+              <div
+                id="go-tumbles"
+                class="mt-0.5 font-mono text-sm font-bold text-rose-200 tabular-nums sm:text-base"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Run Time
+              </div>
+              <div
+                id="go-time"
+                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums sm:text-base"
+              >
+                00:00.0
+              </div>
+            </div>
+          </div>
+
           <button
             id="play-again-btn"
             class="mt-5 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-6 sm:w-auto sm:min-w-52 sm:py-3.5"

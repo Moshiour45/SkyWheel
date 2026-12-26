@@ -263,6 +263,20 @@ export class MouseWheelCharacter {
   private readonly wipeoutQuat = new THREE.Quaternion();
   private readonly wipeoutAngVel = new THREE.Vector3();
 
+  // 2-stage wheel-fall recovery state (stumble flop beside wheel -> energetic remount hop)
+  private stumbleActive = false;
+  private stumbleSideSign = 1;
+  private stumbleRemountSquashTriggered = false;
+  private readonly stumbleStartRelPos = new THREE.Vector3();
+  private readonly stumbleStartQuat = new THREE.Quaternion();
+  private readonly stumbleSideDir = new THREE.Vector3(1, 0, 0);
+  private readonly stumbleForwardDir = new THREE.Vector3(0, 0, -1);
+  private readonly stumbleLandRelXZ = new THREE.Vector3();
+  private readonly stumbleFlopQuat = new THREE.Quaternion();
+  private readonly stumbleScrambleQuat = new THREE.Quaternion();
+  private readonly stumblePrevWorldPos = new THREE.Vector3();
+  private readonly stumbleVel = new THREE.Vector3();
+
   // Scratch math objects (zero allocations per frame)
   private readonly lastValidForward = new THREE.Vector3(0, 0, -1);
   private readonly tmpBodyQuat = new THREE.Quaternion();
@@ -276,8 +290,11 @@ export class MouseWheelCharacter {
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
+  private readonly tmpVecC = new THREE.Vector3();
   private readonly tmpQuatA = new THREE.Quaternion();
   private readonly tmpQuatB = new THREE.Quaternion();
+  private readonly tmpQuatC = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler();
 
   constructor(textures: GameTextures) {
     this.group = new THREE.Group();
@@ -835,13 +852,42 @@ export class MouseWheelCharacter {
   }
 
   private resetWipeoutState(): void {
-    if (this.wipeoutActive) {
+    if (this.wipeoutActive || this.stumbleActive) {
       this.wipeoutActive = false;
+      this.stumbleActive = false;
+      this.stumbleRemountSquashTriggered = false;
+      this.stumbleVel.set(0, 0, 0);
       this.riderAnchor.add(this.mouseRoot);
       this.mouseRoot.position.set(0, 0, 0);
+      this.mouseRoot.rotation.order = 'ZYX';
       this.mouseRoot.rotation.set(0, this.visualFacingYaw, 0);
       this.mouseRoot.scale.set(1, 1, 1);
     }
+    this.wipeoutHolder.position.set(0, 0, 0);
+    this.wipeoutHolder.quaternion.identity();
+  }
+
+  private finishStumbleState(): void {
+    if (!this.stumbleActive) return;
+
+    // Trigger cute elastic wheel squash & landing dip on clean remount if not already triggered
+    if (!this.stumbleRemountSquashTriggered) {
+      this.squashVel -= 2.8;
+      this.landingDipVel -= 1.8;
+      this.stumbleRemountSquashTriggered = true;
+    }
+
+    this.stumbleActive = false;
+    this.stumbleVel.set(0, 0, 0);
+
+    // Re-attach cleanly under riderAnchor with zero visual pop
+    this.riderAnchor.add(this.mouseRoot);
+    this.mouseRoot.position.set(0, 0, 0);
+    this.mouseRoot.rotation.order = 'ZYX';
+    this.mouseRoot.rotation.set(0, this.visualFacingYaw, 0);
+    this.mouseRoot.scale.set(1, 1, 1);
+    this.poseCounterLean = 0;
+
     this.wipeoutHolder.position.set(0, 0, 0);
     this.wipeoutHolder.quaternion.identity();
   }
@@ -910,16 +956,30 @@ export class MouseWheelCharacter {
     this.yawRateSmoothed = damp(this.yawRateSmoothed, clamp(rawYawRate, -8, 8), 10, safeDt);
     this.prevHeadingYaw = state.headingYaw;
 
-    // 5. Handle wipeout detachment or recovery
-    const isWipeout = state.animState === 'wipeout' || state.isWipedOut;
-    if (isWipeout) {
+    // 5. Handle sky-fall wipeout, 2-stage wheel-fall stumble/recovery, or normal riding
+    const isSkyWipeout = state.fellFromSky || state.animState === 'wipeout';
+    const isStumbleRecovery =
+      !isSkyWipeout &&
+      (state.animState === 'stumble' || state.animState === 'recovering' || state.tippedOver);
+
+    if (isSkyWipeout) {
       if (!this.wipeoutActive) {
         this.beginWipeout(state);
       }
       this.updateWipeout(safeDt, elapsed, state);
+    } else if (isStumbleRecovery) {
+      if (this.wipeoutActive) {
+        this.resetWipeoutState();
+      }
+      if (!this.stumbleActive) {
+        this.beginStumble(state);
+      }
+      this.updateStumbleRecovery(safeDt, elapsed, state);
     } else {
       if (this.wipeoutActive) {
         this.resetWipeoutState();
+      } else if (this.stumbleActive) {
+        this.finishStumbleState();
       }
       this.updateMouseRiding(safeDt, elapsed, state);
     }
@@ -932,7 +992,10 @@ export class MouseWheelCharacter {
   }
 
   private updateWheelSquash(dt: number, state: WheelPhysicsState): void {
-    const isWipeout = state.animState === 'wipeout' || state.isWipedOut;
+    const isSkyWipeout = state.fellFromSky || state.animState === 'wipeout';
+    const isStumbling =
+      !isSkyWipeout &&
+      (state.animState === 'stumble' || state.animState === 'recovering' || state.tippedOver);
 
     // Kick vertical stretch on hop launch
     if (state.justHopped) {
@@ -949,7 +1012,7 @@ export class MouseWheelCharacter {
 
     // Target squash from jump charge (wheel compresses softly under the crouching mouse)
     const chargeTarget =
-      !isWipeout && state.chargeRatio > 0
+      !isSkyWipeout && !isStumbling && state.chargeRatio > 0
         ? -0.2 * easeOutQuad(state.chargeRatio)
         : 0;
 
@@ -966,11 +1029,11 @@ export class MouseWheelCharacter {
     this.landingDip = clamp(this.landingDip + this.landingDipVel * dt, -0.1, 0.06);
 
     // Anchor squash at bottom of wheel when grounded, center when airborne
-    const targetAnchor = state.grounded && !isWipeout ? 1 : 0;
+    const targetAnchor = state.grounded && !isSkyWipeout ? 1 : 0;
     this.anchorBottomBlend = damp(this.anchorBottomBlend, targetAnchor, 16, dt);
 
-    const sY = isWipeout ? 1 : 1 + this.squashOffset;
-    const sXZ = isWipeout ? 1 : 1 / Math.sqrt(Math.max(0.5, sY));
+    const sY = isSkyWipeout ? 1 : 1 + this.squashOffset;
+    const sXZ = isSkyWipeout ? 1 : 1 / Math.sqrt(Math.max(0.5, sY));
 
     this.wheelSquashGroup.scale.set(sXZ, sY, sXZ);
     this.wheelSquashGroup.position.y = -WHEEL_RADIUS * (1 - sY) * this.anchorBottomBlend;
@@ -988,11 +1051,19 @@ export class MouseWheelCharacter {
     const targetFacingYaw = ((1 - clamp(state.mouseFacing, -1, 1)) * 0.5) * Math.PI;
     this.visualFacingYaw = damp(this.visualFacingYaw, targetFacingYaw, 22, dt);
 
-    // Counter-lean against wheel lateral tilt so mouse stays upright-ish atop the rim
+    // Counter-lean against wheel lateral tilt so mouse stays upright-ish atop the rim.
+    // Convention: banking RIGHT (+rollAngle, +targetLeanRad) dips +X axle down (axle.y < 0),
+    // so chassisTiltRad = lateralTiltRad = -rollAngle; positive Z-rotation in chassis frame
+    // tilts the mouse LEFT back toward world upright!
     const chassisTiltRad = Math.asin(clamp(this.tmpAxle.y, -1, 1));
     const effectiveTilt = Math.abs(chassisTiltRad) > 0.001 ? chassisTiltRad : state.lateralTiltRad;
-    const targetCounterLean = clamp(-effectiveTilt * 0.62, -0.68, 0.68);
+    const targetCounterLean = clamp(-effectiveTilt * 0.56, -0.68, 0.68);
     this.poseCounterLean = damp(this.poseCounterLean, targetCounterLean, 16, dt);
+
+    // Hips/head/arms sit below visualFacingYaw (Y rotation), so flip local roll sign when facing reverse
+    const facingSign = Math.cos(this.visualFacingYaw);
+    const localEffectiveTilt = effectiveTilt * facingSign;
+    const carveLookYaw = clamp(-state.targetLeanRad * 0.28 * facingSign, -0.25, 0.25);
 
     // Advance scurry cycle in sync with wheel rolling speed
     if (anim === 'runForward' || anim === 'runReverse') {
@@ -1026,13 +1097,13 @@ export class MouseWheelCharacter {
     let tgtHipsY = 0.22 + Math.sin(elapsed * 3.1) * 0.008;
     let tgtHipsZ = 0.0;
     let tgtTorsoPitch = -0.05 - Math.sin(elapsed * 3.1) * 0.015;
-    let tgtTorsoRoll = -effectiveTilt * 0.25;
+    let tgtTorsoRoll = -localEffectiveTilt * 0.2;
     let tgtHeadPitch = 0.03;
     let tgtHeadYaw = Math.sin(elapsed * 1.15) * 0.1;
-    let tgtHeadRoll = -effectiveTilt * 0.18;
+    let tgtHeadRoll = -localEffectiveTilt * 0.14;
 
     // Balance arms react subtly to lateral tilt like a tightrope walker
-    const tiltArmComp = clamp(effectiveTilt * 0.85, -0.55, 0.55);
+    const tiltArmComp = clamp(localEffectiveTilt * 0.85, -0.55, 0.55);
     let tgtLeftArmX = 0.22;
     let tgtLeftArmZ = -0.42 - Math.max(0, tiltArmComp) * 0.65;
     let tgtRightArmX = 0.22;
@@ -1068,12 +1139,12 @@ export class MouseWheelCharacter {
         tgtHipsY = 0.225 + Math.abs(strideSin) * 0.03 * runEnergy + this.landingDip;
         tgtHipsZ = -0.025 * runEnergy;
         tgtTorsoPitch = -(0.16 + 0.14 * runEnergy + Math.abs(strideCos) * 0.04);
-        tgtTorsoRoll = strideSin * 0.07 * runEnergy - effectiveTilt * 0.22;
+        tgtTorsoRoll = strideSin * 0.07 * runEnergy - localEffectiveTilt * 0.18;
 
         // Crane head up to look ahead despite forward torso lean
         tgtHeadPitch = -tgtTorsoPitch * 0.72;
-        tgtHeadYaw = clamp(this.yawRateSmoothed * 0.12, -0.35, 0.35);
-        tgtHeadRoll = -tgtTorsoRoll * 0.5;
+        tgtHeadYaw = clamp(this.yawRateSmoothed * 0.12 + carveLookYaw, -0.38, 0.38);
+        tgtHeadRoll = -tgtTorsoRoll * 0.5 - localEffectiveTilt * 0.12;
 
         // Fast scurrying legs + energetic counter-swinging arms
         tgtLeftLegX = strideSin * 0.82 * runEnergy;
@@ -1128,7 +1199,7 @@ export class MouseWheelCharacter {
         tgtHipsY = lerp(0.21, 0.115, c);
         tgtHipsZ = lerp(0.0, -0.04, c);
         tgtTorsoPitch = lerp(-0.18, -1.02, c);
-        tgtTorsoRoll = -effectiveTilt * 0.15;
+        tgtTorsoRoll = -localEffectiveTilt * 0.14;
 
         // Head cranes upward so cute determined eyes keep looking forward!
         tgtHeadPitch = lerp(0.14, 0.84, c);
@@ -1171,7 +1242,7 @@ export class MouseWheelCharacter {
         tgtHipsY = 0.21 + riseFactor * 0.045;
         tgtHipsZ = -0.02;
         tgtTorsoPitch = -(0.32 - riseFactor * 0.16);
-        tgtTorsoRoll = -effectiveTilt * 0.2;
+        tgtTorsoRoll = -localEffectiveTilt * 0.18;
 
         tgtHeadPitch = 0.26 - riseFactor * 0.1;
         tgtHeadYaw = clamp(this.yawRateSmoothed * 0.1, -0.3, 0.3);
@@ -1198,6 +1269,8 @@ export class MouseWheelCharacter {
         break;
       }
 
+      case 'stumble':
+      case 'recovering':
       case 'wipeout':
         break;
     }
@@ -1250,7 +1323,284 @@ export class MouseWheelCharacter {
     this.tailPivot.rotation.set(this.poseTailPitch, this.poseTailYaw, 0);
   }
 
+  private beginStumble(state: WheelPhysicsState): void {
+    this.stumbleActive = true;
+    this.stumbleRemountSquashTriggered = false;
+
+    // Capture current mouse world position & orientation before detaching from wheel
+    this.group.updateMatrixWorld(true);
+    this.mouseRoot.getWorldPosition(this.tmpVecA);
+    this.mouseRoot.getWorldQuaternion(this.stumbleStartQuat);
+
+    this.stumbleStartRelPos.set(
+      this.tmpVecA.x - state.position.x,
+      this.tmpVecA.y - state.position.y,
+      this.tmpVecA.z - state.position.z,
+    );
+    this.stumblePrevWorldPos.copy(this.tmpVecA);
+    this.stumbleVel.set(state.linearVelocity.x, state.linearVelocity.y, state.linearVelocity.z);
+
+    // Reparent mouseRoot under wipeoutHolder so wheel tilt/righting doesn't drag the mouse
+    this.wipeoutHolder.add(this.mouseRoot);
+    this.mouseRoot.position.set(0, 0, 0);
+    this.mouseRoot.rotation.set(0, 0, 0);
+    this.mouseRoot.scale.set(1, 1, 1);
+
+    // Determine horizontal spill direction along the wheel's tilted side
+    this.stumbleForwardDir.set(-Math.sin(state.headingYaw), 0, -Math.cos(state.headingYaw)).normalize();
+    this.stumbleSideDir.set(this.tmpUp.x, 0, this.tmpUp.z);
+    if (this.stumbleSideDir.lengthSq() > 0.02) {
+      this.stumbleSideDir.normalize();
+    } else {
+      const sideSign = state.lateralTiltRad <= 0 ? 1 : -1;
+      this.stumbleSideDir.set(Math.cos(state.headingYaw) * sideSign, 0, -Math.sin(state.headingYaw) * sideSign);
+    }
+    this.stumbleSideSign = this.stumbleSideDir.dot(this.tmpAxle) >= 0 ? 1 : -1;
+
+    // Land near deck level right beside the cheese wheel (close enough to stay on deck)
+    const sideDist = 1.02;
+    const fwdNudge = 0.16;
+    this.stumbleLandRelXZ.set(
+      this.stumbleSideDir.x * sideDist + this.stumbleForwardDir.x * fwdNudge,
+      0,
+      this.stumbleSideDir.z * sideDist + this.stumbleForwardDir.z * fwdNudge,
+    );
+
+    // Target comical sprawled orientation on the deck (facing roughly toward the wheel, flopped on belly/side)
+    const faceWheelYaw = Math.atan2(this.stumbleSideDir.x, this.stumbleSideDir.z);
+    this.tmpEuler.set(0.32, faceWheelYaw, this.stumbleSideSign * 1.18, 'YXZ');
+    this.stumbleFlopQuat.setFromEuler(this.tmpEuler);
+
+    // Upright scramble orientation facing back toward the cheese wheel, ready to spring up
+    this.tmpEuler.set(0, faceWheelYaw, 0, 'YXZ');
+    this.stumbleScrambleQuat.setFromEuler(this.tmpEuler);
+  }
+
+  private updateStumbleRecovery(dt: number, elapsed: number, state: WheelPhysicsState): void {
+    // Keep visualFacingYaw synced to mouseFacing so remount lands seamlessly in the exact riding direction
+    const targetFacingYaw = ((1 - clamp(state.mouseFacing, -1, 1)) * 0.5) * Math.PI;
+    this.visualFacingYaw = damp(this.visualFacingYaw, targetFacingYaw, 18, dt);
+
+    // Drive cleanly off physics recoveryProgress [0..1]
+    const p = clamp(state.recoveryProgress, 0, 1);
+
+    // Exact geometric distance from wheel center to the deck plane at the wheel's current tilt
+    const absUpY = clamp(Math.abs(this.tmpUp.y), 0, 1);
+    const sinTilt = Math.sqrt(Math.max(0, 1 - absUpY * absUpY));
+    const wheelToDeck = absUpY * WHEEL_RADIUS + sinTilt * WHEEL_HALF_WIDTH;
+    const deckRelY = -wheelToDeck;
+
+    // Current riderAnchor position & riding orientation in this.group-relative space
+    this.tmpVecC.copy(this.riderAnchor.position).applyQuaternion(this.chassisGroup.quaternion);
+    this.tmpQuatB.setFromAxisAngle(WORLD_UP, this.visualFacingYaw);
+    this.tmpQuatB.premultiply(this.chassisGroup.quaternion).normalize();
+
+    const relPos = this.tmpVecA;
+    const curQuat = this.tmpQuatA;
+    let bodyScaleX = 1;
+    let bodyScaleY = 1;
+
+    if (p < 0.55 && state.animState !== 'recovering') {
+      // --- STAGE 1: STUMBLE (0.0 -> 0.55) ---
+      if (p < 0.36) {
+        // 1a. Comical pop off the tilted side in a short arc toward deck level beside the wheel
+        const t = clamp(p / 0.36, 0, 1);
+        const horizEase = 1 - (1 - t) * (1 - t);
+        const arcHeight = Math.sin(t * Math.PI) * 0.52;
+
+        relPos.set(
+          lerp(this.stumbleStartRelPos.x, this.stumbleLandRelXZ.x, horizEase),
+          lerp(this.stumbleStartRelPos.y, deckRelY + 0.05, t) + arcHeight,
+          lerp(this.stumbleStartRelPos.z, this.stumbleLandRelXZ.z, horizEase),
+        );
+
+        // Playful tumble roll from riding orientation into deck flop
+        curQuat.copy(this.stumbleStartQuat).slerp(this.stumbleFlopQuat, horizEase);
+        this.tmpQuatC.setFromAxisAngle(
+          this.stumbleForwardDir,
+          -this.stumbleSideSign * Math.sin(t * Math.PI) * 1.15,
+        );
+        curQuat.premultiply(this.tmpQuatC).normalize();
+
+        // Comical mid-air flailing paws, kicking feet, wagging tail
+        const flail = elapsed * 26;
+        this.poseHipsY = 0.22;
+        this.poseHipsZ = 0;
+        this.poseTorsoPitch = 0.16 + Math.sin(flail * 0.5) * 0.15;
+        this.poseTorsoRoll = Math.cos(flail * 0.6) * 0.22;
+        this.poseHeadPitch = 0.24;
+        this.poseHeadYaw = Math.sin(flail * 0.7) * 0.35;
+        this.poseHeadRoll = Math.cos(flail * 0.5) * 0.25;
+        this.poseLeftArmX = Math.sin(flail) * 1.0 + 0.45;
+        this.poseRightArmX = -Math.sin(flail) * 1.0 + 0.45;
+        this.poseLeftArmZ = -1.25 - Math.cos(flail) * 0.3;
+        this.poseRightArmZ = 1.25 + Math.cos(flail) * 0.3;
+        this.poseLeftLegX = Math.cos(flail * 1.1) * 0.85;
+        this.poseRightLegX = -Math.cos(flail * 1.1) * 0.85;
+        this.poseLeftLegZ = -0.32;
+        this.poseRightLegZ = 0.32;
+        this.poseTailPitch = 0.45 + Math.sin(flail * 0.9) * 0.3;
+        this.poseTailYaw = Math.cos(flail) * 0.55;
+        this.poseEarBack = 0.32;
+      } else {
+        // 1b. Deck flop bounce & dazed paw scramble beside the wheel
+        const t = clamp((p - 0.36) / 0.19, 0, 1);
+        const bounce = Math.sin(t * Math.PI) * 0.13 * (1 - t * 0.6);
+        const slide = easeOutQuad(t) * 0.08;
+
+        relPos.set(
+          this.stumbleLandRelXZ.x + this.stumbleSideDir.x * slide,
+          deckRelY + 0.04 + bounce,
+          this.stumbleLandRelXZ.z + this.stumbleSideDir.z * slide,
+        );
+
+        // Start rolling back upright toward the end of the flop
+        const rightUpBlend = clamp((t - 0.45) / 0.55, 0, 1);
+        curQuat.copy(this.stumbleFlopQuat).slerp(this.stumbleScrambleQuat, rightUpBlend * 0.45);
+
+        // Impact squish on deck touchdown
+        const squish = Math.exp(-t * 7.5) * 0.22;
+        bodyScaleY = 1 - squish;
+        bodyScaleX = 1 + squish * 0.65;
+
+        const wiggle = elapsed * 22;
+        this.poseHipsY = lerp(0.18, 0.16, t);
+        this.poseHipsZ = 0;
+        this.poseTorsoPitch = lerp(-0.35, -0.48, t);
+        this.poseTorsoRoll = Math.sin(wiggle * 0.6) * 0.18 * (1 - t * 0.5);
+        this.poseHeadPitch = lerp(0.32, 0.42, t);
+        this.poseHeadYaw = Math.sin(wiggle * 0.8) * 0.38 * (1 - t * 0.4);
+        this.poseHeadRoll = Math.cos(wiggle * 0.7) * 0.22;
+        this.poseLeftArmX = 0.85 + Math.sin(wiggle) * 0.35;
+        this.poseRightArmX = 0.85 - Math.sin(wiggle) * 0.35;
+        this.poseLeftArmZ = -0.82;
+        this.poseRightArmZ = 0.82;
+        this.poseLeftLegX = -0.25 + Math.cos(wiggle) * 0.45;
+        this.poseRightLegX = -0.25 - Math.cos(wiggle) * 0.45;
+        this.poseLeftLegZ = -0.22;
+        this.poseRightLegZ = 0.22;
+        this.poseTailPitch = 0.28;
+        this.poseTailYaw = Math.sin(wiggle * 1.1) * 0.55;
+        this.poseEarBack = 0.24 * (1 - t);
+      }
+    } else {
+      // --- STAGE 2: RECOVERING (0.55 -> 1.0) ---
+      const launchX = this.stumbleLandRelXZ.x + this.stumbleSideDir.x * 0.08;
+      const launchZ = this.stumbleLandRelXZ.z + this.stumbleSideDir.z * 0.08;
+
+      if (p < 0.68) {
+        // 2a. Scramble onto pink feet & springy anticipation crouch facing the wheel
+        const t = clamp((p - 0.55) / 0.13, 0, 1);
+        const smooth = t * t * (3 - 2 * t);
+
+        relPos.set(launchX, deckRelY + 0.02, launchZ);
+        curQuat.copy(this.stumbleFlopQuat).slerp(this.stumbleScrambleQuat, lerp(0.45, 1.0, smooth));
+
+        // Elastic anticipation crouch before the spring leap
+        const crouch = Math.sin(t * Math.PI * 0.85);
+        bodyScaleY = 1 - crouch * 0.15;
+        bodyScaleX = 1 + crouch * 0.09;
+
+        this.poseHipsY = lerp(0.16, 0.13, smooth);
+        this.poseHipsZ = -0.02 * smooth;
+        this.poseTorsoPitch = lerp(-0.48, -0.62, smooth);
+        this.poseTorsoRoll = 0;
+        this.poseHeadPitch = lerp(0.42, 0.54, smooth);
+        this.poseHeadYaw = 0;
+        this.poseHeadRoll = 0;
+        this.poseLeftArmX = lerp(0.85, 0.72, smooth);
+        this.poseRightArmX = lerp(0.85, 0.72, smooth);
+        this.poseLeftArmZ = lerp(-0.82, -0.58, smooth);
+        this.poseRightArmZ = lerp(0.82, 0.58, smooth);
+        this.poseLeftLegX = 0.22 * smooth;
+        this.poseRightLegX = 0.22 * smooth;
+        this.poseLeftLegZ = -0.14;
+        this.poseRightLegZ = 0.14;
+        this.poseTailPitch = 0.32;
+        this.poseTailYaw = Math.sin(elapsed * 20) * 0.22;
+        this.poseEarBack = 0.16;
+      } else {
+        // 2b. Lively parabolic arc-leap right back onto riderAnchor atop the righted cheese wheel!
+        const t = clamp((p - 0.68) / 0.32, 0, 1);
+        const arcY = Math.sin(t * Math.PI) * 0.78;
+
+        relPos.set(
+          lerp(launchX, this.tmpVecC.x, t),
+          lerp(deckRelY + 0.02, this.tmpVecC.y, t) + arcY,
+          lerp(launchZ, this.tmpVecC.z, t),
+        );
+
+        // Smoothly rotate from facing wheel into exact riding orientation by t = 1.0
+        const rotEase = t * t * (3 - 2 * t);
+        curQuat.copy(this.stumbleScrambleQuat).slerp(this.tmpQuatB, rotEase);
+
+        // Stretch upward during rise, compress subtly right on touchdown
+        const flightStretch = Math.sin(t * Math.PI) * 0.11;
+        bodyScaleY = 1 + flightStretch;
+        bodyScaleX = 1 / Math.sqrt(Math.max(0.6, bodyScaleY));
+
+        // Heroic mid-air leap pose blending cleanly into balanced riding stance at t = 1.0
+        const midAir = Math.sin(t * Math.PI);
+        this.poseHipsY = lerp(0.15, 0.22, rotEase) + midAir * 0.04;
+        this.poseHipsZ = -0.02 * midAir;
+        this.poseTorsoPitch = lerp(-0.45, -0.05, rotEase) - midAir * 0.18;
+        this.poseTorsoRoll = 0;
+        this.poseHeadPitch = lerp(0.35, 0.03, rotEase) + midAir * 0.12;
+        this.poseHeadYaw = 0;
+        this.poseHeadRoll = 0;
+        this.poseLeftArmX = lerp(0.72, 0.22, rotEase) + midAir * 0.45;
+        this.poseRightArmX = lerp(0.72, 0.22, rotEase) + midAir * 0.45;
+        this.poseLeftArmZ = lerp(-0.58, -0.42, rotEase) - midAir * 0.55;
+        this.poseRightArmZ = lerp(0.58, 0.42, rotEase) + midAir * 0.55;
+        this.poseLeftLegX = midAir * 0.55;
+        this.poseRightLegX = midAir * 0.35;
+        this.poseLeftLegZ = lerp(-0.14, -0.06, rotEase) - midAir * 0.12;
+        this.poseRightLegZ = lerp(0.14, 0.06, rotEase) + midAir * 0.12;
+        this.poseTailPitch = lerp(0.32, 0.05, rotEase) + midAir * 0.25;
+        this.poseTailYaw = Math.sin(elapsed * 16) * 0.18 * midAir;
+        this.poseEarBack = midAir * 0.28;
+
+        // Trigger elastic wheel squash & knee dip right as pink feet touch down on the rim!
+        if (t >= 0.92 && !this.stumbleRemountSquashTriggered) {
+          this.squashVel -= 2.8;
+          this.landingDipVel -= 1.8;
+          this.stumbleRemountSquashTriggered = true;
+        }
+      }
+    }
+
+    this.wipeoutHolder.position.copy(relPos);
+    this.wipeoutHolder.quaternion.copy(curQuat);
+
+    // Track world-space velocity of the tumbling/leaping mouse for lively scarf physics
+    const worldX = state.position.x + relPos.x;
+    const worldY = state.position.y + relPos.y;
+    const worldZ = state.position.z + relPos.z;
+    this.stumbleVel.set(
+      clamp((worldX - this.stumblePrevWorldPos.x) / dt, -14, 14),
+      clamp((worldY - this.stumblePrevWorldPos.y) / dt, -14, 14),
+      clamp((worldZ - this.stumblePrevWorldPos.z) / dt, -14, 14),
+    );
+    this.stumblePrevWorldPos.set(worldX, worldY, worldZ);
+
+    // Apply pose to mouse skeleton
+    this.hipsGroup.position.set(0, this.poseHipsY, this.poseHipsZ);
+    this.hipsGroup.rotation.set(this.poseTorsoPitch, 0, this.poseTorsoRoll);
+    this.torsoMeshGroup.scale.set(bodyScaleX, bodyScaleY, bodyScaleX);
+
+    this.headGroup.rotation.set(this.poseHeadPitch, this.poseHeadYaw, this.poseHeadRoll);
+    this.leftEarPivot.rotation.set(-0.08 + this.poseEarBack, 0.28, 0.24);
+    this.rightEarPivot.rotation.set(-0.08 + this.poseEarBack, -0.28, -0.24);
+    this.leftArmPivot.rotation.set(this.poseLeftArmX, 0, this.poseLeftArmZ);
+    this.rightArmPivot.rotation.set(this.poseRightArmX, 0, this.poseRightArmZ);
+    this.leftLegPivot.rotation.set(this.poseLeftLegX, 0, this.poseLeftLegZ);
+    this.rightLegPivot.rotation.set(this.poseRightLegX, 0, this.poseRightLegZ);
+    this.tailPivot.rotation.set(this.poseTailPitch, this.poseTailYaw, 0);
+  }
+
   private beginWipeout(state: WheelPhysicsState): void {
+    const fromStumble = this.stumbleActive;
+    this.stumbleActive = false;
     this.wipeoutActive = true;
 
     // Capture current mouse world position & orientation before detaching from wheel
@@ -1262,14 +1612,23 @@ export class MouseWheelCharacter {
     this.wipeoutHolder.add(this.mouseRoot);
     this.mouseRoot.position.set(0, 0, 0);
     this.mouseRoot.rotation.set(0, 0, 0);
+    this.mouseRoot.scale.set(1, 1, 1);
 
-    // Launch velocity: inherit wheel velocity + comedic upward pop + lateral fling
+    // Launch velocity: inherit wheel velocity (or stumble velocity) + comedic upward pop + lateral fling
     const flingSide = state.lateralTiltRad >= 0 ? -1 : 1;
-    this.wipeoutVel.set(
-      state.linearVelocity.x * 0.85 + this.tmpAxle.x * flingSide * 2.4,
-      Math.max(state.linearVelocity.y * 0.5, 0) + 4.2,
-      state.linearVelocity.z * 0.85 + this.tmpAxle.z * flingSide * 2.4,
-    );
+    if (fromStumble) {
+      this.wipeoutVel.set(
+        this.stumbleVel.x * 0.55 + state.linearVelocity.x * 0.45 + this.tmpAxle.x * flingSide * 1.4,
+        Math.max(state.linearVelocity.y * 0.6, -2.0) + 2.8,
+        this.stumbleVel.z * 0.55 + state.linearVelocity.z * 0.45 + this.tmpAxle.z * flingSide * 1.4,
+      );
+    } else {
+      this.wipeoutVel.set(
+        state.linearVelocity.x * 0.85 + this.tmpAxle.x * flingSide * 2.4,
+        Math.max(state.linearVelocity.y * 0.5, 0) + 4.2,
+        state.linearVelocity.z * 0.85 + this.tmpAxle.z * flingSide * 2.4,
+      );
+    }
 
     // Comedic tumble spin
     this.wipeoutAngVel.set(6.8, 4.4 * flingSide, 8.2 * flingSide);
@@ -1321,6 +1680,8 @@ export class MouseWheelCharacter {
 
     if (this.wipeoutActive) {
       this.tmpVecA.copy(this.wipeoutVel);
+    } else if (this.stumbleActive) {
+      this.tmpVecA.copy(this.stumbleVel);
     } else {
       this.tmpVecA.set(
         state.linearVelocity.x,
