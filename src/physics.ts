@@ -15,12 +15,21 @@ export const WHEEL_BEVEL = 0.06;
 const DEG2RAD = Math.PI / 180;
 const COYOTE_TIME = 0.14;
 const JUMP_BUFFER_TIME = 0.12;
-const TIP_WIPEOUT_HOLD = 0.28;
+const TIP_WIPEOUT_HOLD = 0.26;
 const TURN_AROUND_DURATION = 0.18;
 const WHEEL_MASS = 2.4;
+// Crowned tire bevel for Rapier contact physics (preserves exact outer radius 0.62 & half-width 0.24)
+const PHYSICS_TREAD_BEVEL = 0.21;
+// Solid cheese-wheel cylinder inertias: spin around local X (axle), diameter around local Y/Z (yaw/roll)
+const WHEEL_SPIN_INERTIA = 0.5 * WHEEL_MASS * WHEEL_RADIUS * WHEEL_RADIUS;
+const WHEEL_DIAMETER_INERTIA =
+  (WHEEL_MASS * (3 * WHEEL_RADIUS * WHEEL_RADIUS + 4 * WHEEL_HALF_WIDTH * WHEEL_HALF_WIDTH)) / 12;
 const JUMP_VELOCITY_SCALE = 0.88;
 const MAX_STEP_DT = 0.05;
-const MAX_SUBSTEP_DT = 1 / 60;
+const MAX_SUBSTEP_DT = 1 / 120;
+const STEER_RAMP_IN_RATE = 16.0;
+const STEER_RETURN_RATE = 20.0;
+const RECOVERY_GRACE_DURATION = 0.75;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -85,6 +94,11 @@ export class PhysicsWorld {
   private fallY = -12;
   private headingYaw = 0;
   private wheelSpinRad = 0;
+  private targetLeanRad = 0;
+
+  private steerSmoothed = 0;
+  private prevYawVel = 0;
+  private yawAccelEst = 0;
 
   private grounded = false;
   private prevGrounded = false;
@@ -103,8 +117,16 @@ export class PhysicsWorld {
   private reverseReleaseTimer = 0;
 
   private tipTimer = 0;
+  private tippedOver = false;
+  private fellFromSky = false;
   private isWipedOut = false;
   private wipeoutReason: 'tipped' | 'fell' | null = null;
+
+  private inStumbleRecovery = false;
+  private stumbleDuration = 0.85;
+  private stumbleElapsed = 0;
+  private recoveryProgress = 0;
+  private recoveryGraceTimer = 0;
 
   private lastState: WheelPhysicsState;
 
@@ -115,29 +137,38 @@ export class PhysicsWorld {
     this.world.numSolverIterations = 6;
     this.world.numAdditionalFrictionIterations = 6;
 
-    // Create player cheese wheel dynamic rigid body
+    // Create player cheese wheel dynamic rigid body with exact cheese-wheel cylinder mass properties.
+    // 120Hz substeps keep per-step displacement <= 0.11m (<< WHEEL_RADIUS), avoiding Rapier
+    // rotational-CCD false-positive angular clamps on fast-spinning banked roundCylinder contacts.
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(0, WHEEL_RADIUS + 0.1, 3.5)
-      .setLinearDamping(0.15)
-      .setAngularDamping(0.35)
-      .setCcdEnabled(true)
+      .setAdditionalMassProperties(
+        WHEEL_MASS,
+        { x: 0, y: 0, z: 0 },
+        { x: WHEEL_SPIN_INERTIA, y: WHEEL_DIAMETER_INERTIA, z: WHEEL_DIAMETER_INERTIA },
+        { x: 0, y: 0, z: 0, w: 1 },
+      )
+      .setLinearDamping(0.12)
+      .setAngularDamping(0.28)
+      .setCcdEnabled(false)
       .setCanSleep(false)
       .setAdditionalSolverIterations(4);
 
     this.wheelBody = this.world.createRigidBody(bodyDesc);
 
-    // Rapier roundCylinder axis is local Y; rotate 90 deg around Z so axle aligns with local X
-    // and rounded tread rolls smoothly along local -Z/+Z with zero plank-seam snagging.
+    // Rapier roundCylinder axis is local Y; rotate 90 deg around Z so axle aligns with local X.
+    // Use a crowned tire bevel (outer radius = WHEEL_RADIUS, outer half-width = WHEEL_HALF_WIDTH)
+    // so banking rolls smoothly across the tread without wide flat-drum yaw scrubbing or edge pinning.
     const colliderRot = quatFromAxisAngle(0, 0, 1, Math.PI * 0.5);
     const colliderDesc = RAPIER.ColliderDesc.roundCylinder(
-      WHEEL_HALF_WIDTH - WHEEL_BEVEL,
-      WHEEL_RADIUS - WHEEL_BEVEL,
-      WHEEL_BEVEL,
+      WHEEL_HALF_WIDTH - PHYSICS_TREAD_BEVEL,
+      WHEEL_RADIUS - PHYSICS_TREAD_BEVEL,
+      PHYSICS_TREAD_BEVEL,
     )
       .setRotation(colliderRot)
-      .setFriction(1.15)
-      .setRestitution(0.06)
-      .setMass(WHEEL_MASS)
+      .setFriction(0.85)
+      .setRestitution(0.05)
+      .setDensity(0)
       .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Average);
 
     this.wheelCollider = this.world.createCollider(colliderDesc, this.wheelBody);
@@ -210,7 +241,7 @@ export class PhysicsWorld {
     halfExtents: Vec3,
     axis: Vec3 = { x: 1, y: 0, z: 0 },
     yaw = 0,
-  ): RAPIER.RigidBody {
+  ): { body: RAPIER.RigidBody; anchor: RAPIER.RigidBody; joint: RAPIER.ImpulseJoint } {
     const qYaw = quatFromAxisAngle(0, 1, 0, yaw);
     const normAxis = normalizeVec3(axis);
 
@@ -225,7 +256,7 @@ export class PhysicsWorld {
       .setAngularDamping(2.6)
       .setLinearDamping(0.4)
       .setCanSleep(false);
-    const plank = this.world.createRigidBody(plankDesc);
+    const body = this.world.createRigidBody(plankDesc);
 
     const colliderDesc = RAPIER.ColliderDesc.cuboid(
       halfExtents.x,
@@ -235,21 +266,39 @@ export class PhysicsWorld {
       .setMass(5.5)
       .setFriction(1.05)
       .setRestitution(0.02);
-    this.world.createCollider(colliderDesc, plank);
+    this.world.createCollider(colliderDesc, body);
 
     const jointData = RAPIER.JointData.revolute(
       { x: 0, y: 0, z: 0 },
       { x: 0, y: 0, z: 0 },
       normAxis,
     );
-    const joint = this.world.createImpulseJoint(jointData, anchor, plank, true);
+    const joint = this.world.createImpulseJoint(jointData, anchor, body, true);
 
     if (joint instanceof RAPIER.RevoluteImpulseJoint) {
       joint.setLimits(-0.36, 0.36);
       joint.configureMotorPosition(0, 5.5, 2.4);
     }
 
-    return plank;
+    return { body, anchor, joint };
+  }
+
+  removeCollider(collider: RAPIER.Collider): void {
+    if (collider && this.world.colliders.contains(collider.handle)) {
+      this.world.removeCollider(collider, true);
+    }
+  }
+
+  removeRigidBody(body: RAPIER.RigidBody): void {
+    if (body && this.world.bodies.contains(body.handle)) {
+      this.world.removeRigidBody(body);
+    }
+  }
+
+  removeImpulseJoint(joint: RAPIER.ImpulseJoint): void {
+    if (joint && this.world.impulseJoints.contains(joint.handle)) {
+      this.world.removeImpulseJoint(joint, true);
+    }
   }
 
   updateConfig(partial: Partial<PhysicsConfig>): void {
@@ -265,6 +314,110 @@ export class PhysicsWorld {
     this.fallY = fallY;
   }
 
+  beginStumbleRecovery(durationSec: number): void {
+    if (this.fellFromSky) return;
+    this.inStumbleRecovery = true;
+    this.tippedOver = true;
+    this.isWipedOut = true;
+    this.wipeoutReason = 'tipped';
+    this.stumbleDuration = Math.max(0.1, durationSec);
+    this.stumbleElapsed = 0;
+    this.recoveryProgress = 0;
+    this.chargeTime = 0;
+    this.chargeRatio = 0;
+    this.jumpBufferTimer = 0;
+    this.targetLeanRad = 0;
+    this.lastState = this.buildState('stumble');
+  }
+
+  recoverOnWheel(safePos?: Vec3, safeYaw?: number): void {
+    const curPos = this.wheelBody.translation();
+    const curRot = this.wheelBody.rotation();
+    const curAxle = rotateVecByQuat(curRot, { x: 1, y: 0, z: 0 });
+    const curRollAbs = Math.abs(Math.asin(clamp(curAxle.y, -1, 1)));
+    // Standing a flat-lying wheel upright lifts its center by up to (R - halfWidth)
+    const uprightLift = Math.max(0, (WHEEL_RADIUS - WHEEL_HALF_WIDTH) * Math.sin(curRollAbs));
+
+    let targetX = curPos.x;
+    let targetY = curPos.y + uprightLift;
+    let targetZ = curPos.z;
+    let targetYaw = this.headingYaw;
+
+    if (safePos) {
+      const dx = safePos.x - curPos.x;
+      const dz = safePos.z - curPos.z;
+      const horizDist = Math.hypot(dx, dz);
+      const yDrop = safePos.y - curPos.y;
+
+      if (yDrop > 0.4 || !this.grounded) {
+        // Precariously low or hanging off an edge: pull clearly back onto safe deck
+        targetX = lerp(curPos.x, safePos.x, 0.78);
+        targetZ = lerp(curPos.z, safePos.z, 0.78);
+        targetY = Math.max(targetY, safePos.y);
+      } else if (horizDist > 0.4) {
+        // Gently nudge inward while mostly preserving current XZ spot
+        const nudge = clamp((horizDist - 0.4) / Math.max(horizDist, 0.4), 0, 0.45);
+        targetX = curPos.x + dx * nudge;
+        targetZ = curPos.z + dz * nudge;
+        targetY = Math.max(targetY, safePos.y);
+      } else {
+        targetY = Math.max(targetY, safePos.y);
+      }
+    }
+
+    if (safeYaw !== undefined) {
+      if (!this.grounded) {
+        targetYaw = safeYaw;
+      } else {
+        const yawDiff = wrapAngle(safeYaw - this.headingYaw);
+        if (Math.abs(yawDiff) > (120 * Math.PI) / 180) {
+          targetYaw = safeYaw;
+        }
+      }
+    }
+
+    const q = quatFromAxisAngle(0, 1, 0, targetYaw);
+    this.wheelBody.resetForces(true);
+    this.wheelBody.resetTorques(true);
+    this.wheelBody.setTranslation({ x: targetX, y: targetY, z: targetZ }, true);
+    this.wheelBody.setRotation(q, true);
+    this.wheelBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.wheelBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.wheelBody.wakeUp();
+
+    this.headingYaw = targetYaw;
+    this.targetLeanRad = 0;
+    this.steerSmoothed = 0;
+    this.prevYawVel = 0;
+    this.yawAccelEst = 0;
+
+    this.chargeTime = 0;
+    this.chargeRatio = 0;
+    this.jumpBufferTimer = 0;
+    this.postHopGrace = 0;
+    this.justHopped = false;
+    this.landingImpact = 0;
+
+    this.mouseFacing = 1;
+    this.targetFacing = 1;
+    this.reverseReleaseTimer = 0;
+
+    this.tipTimer = 0;
+    this.tippedOver = false;
+    this.fellFromSky = false;
+    this.isWipedOut = false;
+    this.wipeoutReason = null;
+
+    this.inStumbleRecovery = false;
+    this.stumbleElapsed = 0;
+    this.recoveryProgress = 0;
+    this.recoveryGraceTimer = RECOVERY_GRACE_DURATION;
+
+    this.world.propagateModifiedBodyPositionsToColliders();
+    this.world.updateSceneQueries();
+    this.lastState = this.buildState('idle');
+  }
+
   respawn(pos: Vec3, yaw: number): void {
     const q = quatFromAxisAngle(0, 1, 0, yaw);
     this.wheelBody.resetForces(true);
@@ -277,6 +430,11 @@ export class PhysicsWorld {
 
     this.headingYaw = yaw;
     this.wheelSpinRad = 0;
+    this.targetLeanRad = 0;
+    this.steerSmoothed = 0;
+    this.prevYawVel = 0;
+    this.yawAccelEst = 0;
+
     this.grounded = false;
     this.prevGrounded = false;
     this.coyoteTimer = 0;
@@ -287,12 +445,21 @@ export class PhysicsWorld {
     this.pendingJumpCharge = 0;
     this.justHopped = false;
     this.landingImpact = 0;
+
     this.mouseFacing = 1;
     this.targetFacing = 1;
     this.reverseReleaseTimer = 0;
+
     this.tipTimer = 0;
+    this.tippedOver = false;
+    this.fellFromSky = false;
     this.isWipedOut = false;
     this.wipeoutReason = null;
+
+    this.inStumbleRecovery = false;
+    this.stumbleElapsed = 0;
+    this.recoveryProgress = 0;
+    this.recoveryGraceTimer = 0;
 
     this.world.propagateModifiedBodyPositionsToColliders();
     this.world.updateSceneQueries();
@@ -305,15 +472,17 @@ export class PhysicsWorld {
       return this.getState();
     }
 
-    const substeps = Math.max(1, Math.min(4, Math.ceil(clampedDt / MAX_SUBSTEP_DT)));
+    const substeps = Math.max(1, Math.min(6, Math.ceil(clampedDt / MAX_SUBSTEP_DT)));
     const subDt = clampedDt / substeps;
     this.world.timestep = subDt;
 
     this.justHopped = false;
     this.landingImpact = 0;
 
+    const canControl = !this.isWipedOut && !this.inStumbleRecovery && !this.fellFromSky;
+
     // Handle jump release edge once per frame before substeps
-    if (input.jumpJustReleased && !this.isWipedOut) {
+    if (input.jumpJustReleased && canControl) {
       this.pendingJumpCharge = this.chargeRatio;
       this.jumpBufferTimer = JUMP_BUFFER_TIME;
       this.chargeTime = 0;
@@ -361,9 +530,13 @@ export class PhysicsWorld {
 
     const preStepVy = linVel.y;
 
-    // Derive wheel frame from rigid-body orientation
+    // Derive wheel frame from rigid-body orientation:
+    // Local +X = axleWorld (right), local -Z = forwardHoriz, local +Y = up.
+    // Positive roll angle +theta around forwardHoriz leans top RIGHT (+X) and drops +X axle down:
+    // axleWorld.y = -sin(theta) => lateralTiltRad = -theta => rollAngleRad = -lateralTiltRad = +theta.
     const axleWorld = rotateVecByQuat(rot, { x: 1, y: 0, z: 0 });
     const lateralTiltRad = Math.asin(clamp(axleWorld.y, -1, 1));
+    const rollAngleRad = -lateralTiltRad;
 
     const axleHorizLen = Math.hypot(axleWorld.x, axleWorld.z);
     let axleHoriz: Vec3;
@@ -378,10 +551,24 @@ export class PhysicsWorld {
       axleHoriz = { x: Math.cos(this.headingYaw), y: 0, z: -Math.sin(this.headingYaw) };
     }
 
+    // Orthonormal wheel-plane up axis: wheelUp = axleWorld x forwardHoriz.
+    // Orthogonal to BOTH axleWorld (spin) and forwardHoriz (roll), so steering torques around
+    // wheelUp never fight wheel spin even at steep bank angles!
+    const wheelUp: Vec3 = {
+      x: axleWorld.y * forwardHoriz.z - axleWorld.z * forwardHoriz.y,
+      y: axleWorld.z * forwardHoriz.x - axleWorld.x * forwardHoriz.z,
+      z: axleWorld.x * forwardHoriz.y - axleWorld.y * forwardHoriz.x,
+    };
+    const cosRoll = Math.max(0.25, Math.cos(rollAngleRad));
+
     // Ground detection via downward raycasts excluding player wheel
     if (this.postHopGrace > 0) {
       this.postHopGrace = Math.max(0, this.postHopGrace - dt);
     }
+    if (this.recoveryGraceTimer > 0) {
+      this.recoveryGraceTimer = Math.max(0, this.recoveryGraceTimer - dt);
+    }
+
     const groundHit = this.postHopGrace <= 0 && this.checkGround(pos, axleHoriz);
     this.prevGrounded = this.grounded;
     this.grounded = groundHit;
@@ -403,9 +590,12 @@ export class PhysicsWorld {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
 
-    // Mouse turn-around facing state (reverse input flips mouse facing +1 -> -1 over 0.18s)
     const forwardSpeed = dot3(linVel, forwardHoriz);
-    if (!this.isWipedOut) {
+    const rollRate = dot3(angVel, forwardHoriz);
+    const canControl = !this.isWipedOut && !this.inStumbleRecovery && !this.fellFromSky;
+
+    // Mouse turn-around facing state (reverse input flips mouse facing +1 -> -1 over 0.18s)
+    if (canControl) {
       if (moveInput < -0.15) {
         this.targetFacing = -1;
         this.reverseReleaseTimer = 0.35;
@@ -429,7 +619,7 @@ export class PhysicsWorld {
 
     // Jump charge accumulation while Space is held on ground / coyote time
     const canJumpGround = this.grounded || this.coyoteTimer > 0;
-    if (!this.isWipedOut && input.jumpHeld && canJumpGround) {
+    if (canControl && input.jumpHeld && canJumpGround) {
       this.chargeTime = Math.min(this.config.jumpChargeTime, this.chargeTime + dt);
       this.chargeRatio = clamp(
         this.chargeTime / Math.max(0.05, this.config.jumpChargeTime),
@@ -445,63 +635,176 @@ export class PhysicsWorld {
     this.wheelBody.resetForces(false);
     this.wheelBody.resetTorques(false);
 
-    if (!this.isWipedOut) {
+    // Filtered wheel-plane yaw acceleration estimate for critically damped yaw-rate PD tracking
+    const wheelUpYawVel = dot3(angVel, wheelUp);
+    const headingYawRate = wheelUpYawVel / cosRoll;
+    const rawYawAccel = (wheelUpYawVel - this.prevYawVel) / dt;
+    this.yawAccelEst = lerp(this.yawAccelEst, clamp(rawYawAccel, -60, 60), 0.35);
+    this.prevYawVel = wheelUpYawVel;
+
+    if (canControl) {
       let fx = 0;
-      let fy = 0;
+      const fy = 0;
       let fz = 0;
       let tx = 0;
       let ty = 0;
       let tz = 0;
 
       const mass = this.wheelBody.mass();
-      const rollRate = dot3(angVel, forwardHoriz);
-      // steerInput is -1 left, +1 right; yaw torque uses +yaw for left, -yaw for right
-      const yawSteer = -steerInput;
-      const steerMag = Math.abs(steerInput);
+      const speedNorm = clamp(
+        Math.abs(forwardSpeed) / Math.max(1, this.config.maxSpeed),
+        0,
+        1.25,
+      );
 
-      // 1. Upright balance PD controller around wheel's forward horizontal axis
-      const stiffnessScale = this.grounded ? 1.0 : 0.45;
+      // Smooth steering input with crisp ramp-in (~16/s) and fast center/reversal return (~20/s)
+      const returningOrReversing =
+        Math.abs(steerInput) < Math.abs(this.steerSmoothed) ||
+        steerInput * this.steerSmoothed < 0;
+      const steerSlew = returningOrReversing ? STEER_RETURN_RATE : STEER_RAMP_IN_RATE;
+      const maxSteerDelta = steerSlew * dt;
+      this.steerSmoothed += clamp(steerInput - this.steerSmoothed, -maxSteerDelta, maxSteerDelta);
+
+      // Subtle nonlinear shaping: surgical micro-corrections on narrow planks, full authority at lock
+      const shapedSteer =
+        Math.sign(this.steerSmoothed) * Math.pow(Math.abs(this.steerSmoothed), 1.3);
+
+      // Speed-sensitive max yaw rate (rad/s): agile low-speed pivot, steady high-speed carving
+      const maxYawRate =
+        this.config.steerRate / (1 + this.config.steerSpeedSensitivity * speedNorm);
+
+      // +yaw = CCW (left), -yaw = CW (right); steerInput is -1 left, +1 right
+      let desiredYawRate = -shapedSteer * maxYawRate;
+
+      // Smooth reverse steering damping so backing up never spins out
+      if (forwardSpeed < -0.5 && moveInput < -0.15) {
+        desiredYawRate *= 0.8;
+      }
+
+      // Smart camera POV assist: ONLY when grounded, rolling forward, and player is NOT steering
+      if (
+        this.grounded &&
+        this.config.povAssist > 0 &&
+        moveInput > 0.05 &&
+        Math.abs(steerInput) < 0.05 &&
+        Math.abs(this.steerSmoothed) < 0.08
+      ) {
+        const yawDiff = wrapAngle(input.cameraYaw - this.headingYaw);
+        const povYawRate =
+          clamp(yawDiff * 2.2, -maxYawRate * 0.55, maxYawRate * 0.55) *
+          this.config.povAssist;
+        desiredYawRate += povYawRate;
+      }
+
+      // 1. Natural Centrifugal Bank & Upright Balance PD Controller around forwardHoriz
+      if (this.grounded) {
+        // Turning RIGHT (desiredYawRate < 0) => -desiredYawRate > 0 => targetLeanRad > 0 (leans RIGHT into turn)
+        const rawBank = Math.atan2(
+          Math.abs(forwardSpeed) * -desiredYawRate,
+          Math.max(1, Math.abs(this.config.gravity)),
+        );
+        const maxBankRad = Math.min(26 * DEG2RAD, this.config.tipAngleDeg * DEG2RAD * 0.48);
+        this.targetLeanRad = clamp(rawBank * this.config.turnLeanFactor, -maxBankRad, maxBankRad);
+      } else {
+        this.targetLeanRad = lerp(this.targetLeanRad, 0, clamp(dt * 8, 0, 1));
+      }
+
+      const stiffnessScale = this.grounded ? 1.0 : 0.48;
       const dampingScale = this.grounded ? 1.0 : 0.65;
       const chargeStiffBonus = this.chargeRatio > 0.02 && this.grounded ? 1.2 : 1.0;
+      const graceBoost = this.recoveryGraceTimer > 0 ? 1.65 : 1.0;
+      const gyroDampBoost = 1 + this.config.gyroStability * speedNorm;
 
-      const uprightTorqueMag = -(
-        this.config.balanceStiffness * stiffnessScale * chargeStiffBonus * lateralTiltRad +
-        this.config.balanceDamping * dampingScale * rollRate
+      // Preserve genuine tipping on harsh sideways hits or extreme unbalanced edges past ~78% of tipAngleDeg
+      const tipLimitRad = this.config.tipAngleDeg * DEG2RAD;
+      const absRoll = Math.abs(rollAngleRad);
+      let extremeTiltFalloff = 1.0;
+      if (this.grounded && this.recoveryGraceTimer <= 0 && absRoll > tipLimitRad * 0.82) {
+        const over = clamp(
+          (absRoll - tipLimitRad * 0.82) / Math.max(0.15, tipLimitRad * 0.45),
+          0,
+          1,
+        );
+        extremeTiltFalloff = lerp(1.0, 0.35, over);
+      }
+
+      // Within the normal controllable riding envelope, counteract the static gravity roll moment
+      // around the crowned contact patch so the PD controller tracks targetLeanRad cleanly without
+      // creeping past maxBankRad or sagging slowly when straightening out of a carved turn.
+      // Fades to 0 approaching tipAngleDeg so harsh impacts / steep edges still tip genuinely.
+      const gravArm = WHEEL_RADIUS - PHYSICS_TREAD_BEVEL;
+      const gravCompFade =
+        this.recoveryGraceTimer > 0
+          ? 1.0
+          : 1.0 - clamp((absRoll - tipLimitRad * 0.58) / Math.max(0.12, tipLimitRad * 0.24), 0, 1);
+      const gravityCounterTorque = this.grounded
+        ? -mass * Math.abs(this.config.gravity) * gravArm * Math.sin(rollAngleRad) * 0.85 * gravCompFade
+        : 0;
+
+      const leanError = rollAngleRad - this.targetLeanRad;
+      // When player releases steering and straightens out within normal bank angles, provide a crisp
+      // self-righting response against the contact-patch inertia so the wheel levels cleanly within ~0.5s.
+      const straighteningOut =
+        this.grounded && Math.abs(this.targetLeanRad) < 0.04 && absRoll < tipLimitRad * 0.55;
+      const returningUpright = straighteningOut && leanError * rollRate < 0;
+      const effectiveGyroBoost = returningUpright
+        ? 1 + this.config.gyroStability * speedNorm * 0.15
+        : gyroDampBoost;
+      const straightenStiffBoost = straighteningOut ? 1.45 : 1.0;
+      const rawRollDamp = this.config.balanceDamping * dampingScale * effectiveGyroBoost;
+      // Keep explicit damping unconditionally stable across the full slider range
+      const safeRollDamp = Math.min(rawRollDamp, (0.78 * WHEEL_DIAMETER_INERTIA) / dt);
+
+      const uprightTorqueMag =
+        -(
+          this.config.balanceStiffness *
+            stiffnessScale *
+            chargeStiffBonus *
+            graceBoost *
+            extremeTiltFalloff *
+            straightenStiffBoost *
+            leanError +
+          safeRollDamp * rollRate
+        ) + gravityCounterTorque;
+
+      // Cancel gyroscopic precession reaction (-omega_u x L_spin) when turning at speed
+      // so the wheel tracks targetLeanRad smoothly into turns instead of being pinned upright
+      const spinVel = dot3(angVel, axleWorld);
+      const desiredWheelUpYaw = desiredYawRate * cosRoll;
+      const effectiveYawForPrecession = this.grounded
+        ? 0.65 * wheelUpYawVel + 0.35 * desiredWheelUpYaw
+        : wheelUpYawVel;
+      const precessionFeedforward = clamp(
+        WHEEL_SPIN_INERTIA * spinVel * effectiveYawForPrecession,
+        -22,
+        22,
       );
-      tx += forwardHoriz.x * uprightTorqueMag;
-      tz += forwardHoriz.z * uprightTorqueMag;
+      const totalRollTorque = uprightTorqueMag + precessionFeedforward;
+      tx += forwardHoriz.x * totalRollTorque;
+      tz += forwardHoriz.z * totalRollTorque;
 
-      // 2. Steering torque (yaw + playful lean-into-turn roll torque)
+      // 2. Yaw-Rate PD Controller around wheelUp (decoupled from spin at any bank angle)
       if (this.grounded) {
-        const speedNorm = clamp(Math.abs(forwardSpeed) / Math.max(1, this.config.maxSpeed), 0, 1);
-        const yawStrength = this.config.steerTorque * (0.58 + 0.22 * speedNorm);
-        ty += yawSteer * yawStrength;
-
-        // Subtle lean torque into turns for authentic cheese-wheel wobble feel
-        const leanTorque = yawSteer * this.config.steerTorque * (0.14 + 0.16 * speedNorm);
-        tx += forwardHoriz.x * leanTorque;
-        tz += forwardHoriz.z * leanTorque;
-
-        // Crisp yaw damping so wheel stops spinning cleanly on release
-        const yawDamp = lerp(3.2, 1.45, steerMag);
-        ty -= angVel.y * yawDamp;
-
-        // Optional gentle camera POV steering assist when rolling forward
-        if (this.config.povAssist > 0 && moveInput > 0.05) {
-          const yawDiff = wrapAngle(input.cameraYaw - this.headingYaw);
-          const assistWeight = lerp(1.0, 0.22, steerMag);
-          const povTorque =
-            clamp(yawDiff, -0.85, 0.85) *
-            this.config.steerTorque *
-            this.config.povAssist *
-            assistWeight *
-            moveInput *
-            0.72;
-          ty += povTorque;
-        }
+        const yawKp = 12.5;
+        const yawKd = 0.14;
+        const yawTorqueMag = clamp(
+          yawKp * (desiredWheelUpYaw - wheelUpYawVel) - yawKd * this.yawAccelEst,
+          -32,
+          32,
+        );
+        tx += wheelUp.x * yawTorqueMag;
+        ty += wheelUp.y * yawTorqueMag;
+        tz += wheelUp.z * yawTorqueMag;
       } else {
-        // Air yaw alignment + subtle air horizontal nudging
-        ty += yawSteer * this.config.steerTorque * 0.42 - angVel.y * 1.4;
+        const airDesiredYawRate = -shapedSteer * (this.config.steerRate * 0.65) * cosRoll;
+        const airYawTorqueMag = clamp(
+          3.8 * (airDesiredYawRate - wheelUpYawVel) - 0.06 * this.yawAccelEst,
+          -14,
+          14,
+        );
+        tx += wheelUp.x * airYawTorqueMag;
+        ty += wheelUp.y * airYawTorqueMag;
+        tz += wheelUp.z * airYawTorqueMag;
 
         const airAccel = this.config.airControl * mass;
         if (airAccel > 0) {
@@ -515,15 +818,14 @@ export class PhysicsWorld {
               fz += forwardHoriz.z * moveInput * airAccel;
             }
           }
-          if (steerMag > 0.01) {
-            // Slight lateral air nudge in turn direction (left = -axleHoriz, right = +axleHoriz)
+          if (Math.abs(steerInput) > 0.01) {
             fx += axleHoriz.x * steerInput * airAccel * 0.45;
             fz += axleHoriz.z * steerInput * airAccel * 0.45;
           }
         }
       }
 
-      // 3. Forward drive & reverse/brake torque + subtle ramp assist when grounded
+      // 3. Forward drive, reverse/brake, speed limit & non-holonomic momentum-preserving carving
       if (canJumpGround) {
         const maxSpd = Math.max(2, this.config.maxSpeed);
         const reverseMaxSpd = maxSpd * 0.62;
@@ -579,8 +881,9 @@ export class PhysicsWorld {
           tz -= axleWorld.z * spinVel * 0.45;
         }
 
-        // Clean horizontal speed clamp drag above maxSpeed
         const horizSpeed = Math.hypot(linVel.x, linVel.z);
+
+        // Clean horizontal speed clamp drag above maxSpeed
         if (horizSpeed > maxSpd) {
           const excess = horizSpeed - maxSpd;
           const drag = excess * mass * 5.0;
@@ -588,12 +891,61 @@ export class PhysicsWorld {
           fz -= (linVel.z / horizSpeed) * drag;
         }
 
-        // Lateral anti-skid tire grip along wheel axle when grounded
+        // Non-holonomic momentum-preserving velocity carving at center of mass
         if (this.grounded) {
           const lateralVel = dot3(linVel, axleHoriz);
-          const gripForce = lateralVel * mass * 4.8;
-          fx -= axleHoriz.x * gripForce;
-          fz -= axleHoriz.z * gripForce;
+          if (horizSpeed > 0.35) {
+            const dirSign =
+              Math.abs(forwardSpeed) > 0.15
+                ? forwardSpeed >= 0
+                  ? 1
+                  : -1
+                : moveInput < -0.1
+                  ? -1
+                  : 1;
+            const targetDirX = forwardHoriz.x * dirSign;
+            const targetDirZ = forwardHoriz.z * dirSign;
+            const curDirX = linVel.x / horizSpeed;
+            const curDirZ = linVel.z / horizSpeed;
+            const vDot = curDirX * targetDirX + curDirZ * targetDirZ;
+
+            if (vDot > 0.45) {
+              // Proactive COM centripetal carving force matching actual heading yaw rate (a_c = -v_fwd * dPsi/dt)
+              // supplies ~64% of cornering acceleration at COM while natural tire cornering balances bank angle.
+              const centripetalForce = clamp(
+                mass * (-forwardSpeed * headingYawRate) * 0.64,
+                -mass * 28,
+                mass * 28,
+              );
+              fx += axleHoriz.x * centripetalForce;
+              fz += axleHoriz.z * centripetalForce;
+
+              // Smoothly rotate any residual horizontal velocity slip toward heading while preserving cornering speed
+              const carveAlpha = 1 - Math.exp(-Math.max(0.5, this.config.carveGrip) * dt);
+              const blendX = lerp(curDirX, targetDirX, carveAlpha);
+              const blendZ = lerp(curDirZ, targetDirZ, carveAlpha);
+              const blendLen = Math.hypot(blendX, blendZ);
+              if (blendLen > 1e-4) {
+                const slipRatio = clamp(Math.abs(lateralVel) / Math.max(1, horizSpeed), 0, 1);
+                const speedKeep = 1 - slipRatio * slipRatio * Math.min(0.14, dt * 1.2);
+                const targetSpeed = horizSpeed * speedKeep;
+                const desiredVx = (blendX / blendLen) * targetSpeed;
+                const desiredVz = (blendZ / blendLen) * targetSpeed;
+                fx += ((desiredVx - linVel.x) * mass) / dt;
+                fz += ((desiredVz - linVel.z) * mass) / dt;
+              }
+            } else {
+              // Harsh sideways impact/skid: controlled COM lateral slip damping
+              const latDamp = Math.min(this.config.carveGrip * 0.55, 6.0);
+              fx -= axleHoriz.x * lateralVel * mass * latDamp;
+              fz -= axleHoriz.z * lateralVel * mass * latDamp;
+            }
+          } else {
+            // Near-stationary lateral anti-creep damping
+            const latDamp = Math.min(this.config.carveGrip * 0.5, 4.5);
+            fx -= axleHoriz.x * lateralVel * mass * latDamp;
+            fz -= axleHoriz.z * lateralVel * mass * latDamp;
+          }
         }
       }
 
@@ -652,6 +1004,41 @@ export class PhysicsWorld {
         this.postHopGrace = 0.08;
         this.justHopped = true;
       }
+    } else if (this.inStumbleRecovery && !this.fellFromSky) {
+      // Stumble recovery mode: advance progress, gently damp runaway horizontal & angular spin
+      // while keeping gravity active (falling off a ledge during stumble still triggers fellFromSky!)
+      this.stumbleElapsed = Math.min(this.stumbleDuration, this.stumbleElapsed + dt);
+      this.recoveryProgress = clamp(this.stumbleElapsed / this.stumbleDuration, 0, 1);
+      this.targetLeanRad = 0;
+      this.steerSmoothed = lerp(this.steerSmoothed, 0, clamp(dt * 10, 0, 1));
+
+      const mass = this.wheelBody.mass();
+      const horizDamp = mass * 3.8;
+      this.wheelBody.addForce(
+        { x: -linVel.x * horizDamp, y: 0, z: -linVel.z * horizDamp },
+        true,
+      );
+
+      let tx = -angVel.x * 1.6;
+      const ty = -angVel.y * 1.8;
+      let tz = -angVel.z * 1.6;
+
+      // During the second half of recovery, gently begin righting the wheel for a seamless remount
+      if (this.recoveryProgress >= 0.45) {
+        const rightingT = clamp((this.recoveryProgress - 0.45) / 0.55, 0, 1);
+        const safeRightDamp = Math.min(
+          this.config.balanceDamping * 0.75,
+          (0.65 * WHEEL_DIAMETER_INERTIA) / dt,
+        );
+        const rightingTorque = -(
+          this.config.balanceStiffness * 0.85 * rightingT * rollAngleRad +
+          safeRightDamp * rollRate
+        );
+        tx += forwardHoriz.x * rightingTorque;
+        tz += forwardHoriz.z * rightingTorque;
+      }
+
+      this.wheelBody.addTorque({ x: tx, y: ty, z: tz }, true);
     }
 
     // Step Rapier world
@@ -662,14 +1049,27 @@ export class PhysicsWorld {
     const postAngVel = this.wheelBody.angvel();
     const postAxle = rotateVecByQuat(postRot, { x: 1, y: 0, z: 0 });
     const postTilt = Math.asin(clamp(postAxle.y, -1, 1));
+    const postRollAngle = -postTilt;
     this.wheelSpinRad += dot3(postAngVel, postAxle) * dt;
 
-    // Wipeout detection: sustained tip angle while grounded, or falling below fallY
-    if (!this.isWipedOut) {
+    // Sky-fall detection ALWAYS runs (including during stumble recovery!)
+    const postPos = this.wheelBody.translation();
+    if (!this.fellFromSky && postPos.y < this.fallY) {
+      this.fellFromSky = true;
+      this.isWipedOut = true;
+      this.wipeoutReason = 'fell';
+      this.inStumbleRecovery = false;
+      this.chargeTime = 0;
+      this.chargeRatio = 0;
+    }
+
+    // Wheel-tip detection (only while above fallY and not already stumbled/wiped out)
+    if (!this.fellFromSky && !this.tippedOver && !this.inStumbleRecovery) {
       const tipThreshold = this.config.tipAngleDeg * DEG2RAD;
-      if (this.grounded && Math.abs(postTilt) > tipThreshold) {
+      if (this.grounded && Math.abs(postRollAngle) > tipThreshold && this.recoveryGraceTimer <= 0.35) {
         this.tipTimer += dt;
         if (this.tipTimer >= TIP_WIPEOUT_HOLD) {
+          this.tippedOver = true;
           this.isWipedOut = true;
           this.wipeoutReason = 'tipped';
           this.chargeTime = 0;
@@ -677,14 +1077,6 @@ export class PhysicsWorld {
         }
       } else {
         this.tipTimer = Math.max(0, this.tipTimer - dt * 2.5);
-      }
-
-      const postPos = this.wheelBody.translation();
-      if (postPos.y < this.fallY) {
-        this.isWipedOut = true;
-        this.wipeoutReason = 'fell';
-        this.chargeTime = 0;
-        this.chargeRatio = 0;
       }
     }
   }
@@ -737,7 +1129,10 @@ export class PhysicsWorld {
   }
 
   private computeAnimState(moveInput: number, steerInput: number): MouseAnimState {
-    if (this.isWipedOut) return 'wipeout';
+    if (this.fellFromSky) return 'wipeout';
+    if (this.inStumbleRecovery || this.tippedOver) {
+      return this.recoveryProgress >= 0.55 ? 'recovering' : 'stumble';
+    }
     if (!this.grounded) return 'airborne';
     if (this.chargeRatio > 0.02) return 'chargeCrouch';
     if (Math.abs(this.mouseFacing - this.targetFacing) > 0.08) return 'turnAround';
@@ -783,6 +1178,7 @@ export class PhysicsWorld {
       speed,
       forwardSpeed,
       lateralTiltRad,
+      targetLeanRad: this.targetLeanRad,
       wheelSpinRad: this.wheelSpinRad,
       headingYaw: this.headingYaw,
       grounded: this.grounded,
@@ -791,6 +1187,9 @@ export class PhysicsWorld {
       justHopped: this.justHopped,
       mouseFacing: this.mouseFacing,
       animState,
+      tippedOver: this.tippedOver,
+      fellFromSky: this.fellFromSky,
+      recoveryProgress: this.recoveryProgress,
       isWipedOut: this.isWipedOut,
       wipeoutReason: this.wipeoutReason,
     };

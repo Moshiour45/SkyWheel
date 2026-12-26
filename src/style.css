@@ -30,7 +30,7 @@ body,
 /* Allow vertical scrolling inside modal cards and live tuning drawer */
 #tuning-controls,
 #title-overlay .title-card,
-#victory-overlay .title-card {
+#gameover-overlay .title-card {
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
@@ -208,4 +208,85 @@ input[type="range"]::-moz-range-track {
 
 #hints-bar:hover {
   opacity: 1;
+}
+
+/* Floating score popups (+pts / bonus / -150 penalty) */
+@keyframes score-float {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.8);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -10px) scale(1.06);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(-50%, -38px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -58px) scale(0.94);
+  }
+}
+
+.score-popup {
+  position: fixed;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  backdrop-filter: blur(6px);
+  will-change: transform, opacity;
+  animation: score-float 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (min-width: 640px) {
+  .score-popup {
+    font-size: 0.95rem;
+    padding: 0.3rem 0.75rem;
+  }
+}
+
+.score-popup-positive {
+  color: #d1fae5;
+  background: rgba(6, 78, 59, 0.82);
+  border: 1px solid rgba(110, 231, 183, 0.55);
+  box-shadow: 0 8px 22px rgba(16, 185, 129, 0.3);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.score-popup-bonus {
+  color: #fef08a;
+  background: rgba(120, 53, 15, 0.86);
+  border: 1px solid rgba(253, 224, 71, 0.7);
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.42);
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+}
+
+.score-popup-penalty {
+  color: #fecdd3;
+  background: rgba(136, 19, 55, 0.88);
+  border: 1px solid rgba(251, 113, 133, 0.68);
+  box-shadow: 0 8px 24px rgba(244, 63, 94, 0.42);
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes streak-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+.streak-pill {
+  animation: streak-pulse 1.5s ease-in-out infinite;
 }

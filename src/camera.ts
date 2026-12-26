@@ -23,6 +23,7 @@ const PINCH_ZOOM_SENSITIVITY = 0.024;
 const WHEEL_ZOOM_SENSITIVITY = 0.004;
 
 const IGNORED_TOUCH_SELECTOR = '[data-mobile-control], button, input, #tuning-panel';
+const MOBILE_UA_REGEX = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -49,6 +50,7 @@ export class FollowCamera {
   private targetDistance = DEFAULT_DISTANCE;
   private isPortrait = false;
   private portraitBlend = 0;
+  private stumbleBlend = 0;
 
   private isDragging = false;
   private lastPointerX = 0;
@@ -131,6 +133,7 @@ export class FollowCamera {
     this.pitch = DEFAULT_PITCH;
     this.shakeIntensity = 0;
     this.manualLookTimer = 0;
+    this.stumbleBlend = 0;
     this.portraitBlend = this.isPortrait ? 1 : 0;
     this.distance = this.targetDistance + PORTRAIT_DISTANCE_BONUS * this.portraitBlend;
 
@@ -156,20 +159,34 @@ export class FollowCamera {
       this.manualLookTimer = Math.max(0, this.manualLookTimer - safeDt);
     }
 
-    // Subtle auto-follow when rolling and user isn't actively orbiting the camera
+    const isStumbling =
+      !state.fellFromSky &&
+      (state.tippedOver || state.animState === 'stumble' || state.animState === 'recovering');
+
+    // Smooth auto-follow behind carved turns when user isn't actively orbiting the camera
     if (
       autoFollow &&
       !this.isDragging &&
       this.activeTouches.size === 0 &&
       this.manualLookTimer <= 0 &&
-      !state.isWipedOut &&
-      state.speed > 0.75
+      !state.fellFromSky
     ) {
-      const yawDelta = wrapAngle(state.headingYaw - this.yaw);
-      const speedFactor = clamp((state.speed - 0.75) / 8.0, 0, 1);
-      const followRate = 0.7 + 1.15 * speedFactor;
-      const alpha = 1 - Math.exp(-followRate * safeDt);
-      this.yaw = wrapAngle(this.yaw + yawDelta * alpha);
+      if (isStumbling) {
+        // Gently settle behind the righted wheel heading during get-up without snapping
+        if (state.animState === 'recovering' || state.recoveryProgress > 0.45) {
+          const yawDelta = wrapAngle(state.headingYaw - this.yaw);
+          const settleRate = 1.15;
+          const alpha = 1 - Math.exp(-settleRate * safeDt);
+          this.yaw = wrapAngle(this.yaw + yawDelta * alpha);
+        }
+      } else if (state.speed > 0.5) {
+        const yawDelta = wrapAngle(state.headingYaw - this.yaw);
+        const speedFactor = clamp((state.speed - 0.5) / 8.5, 0, 1);
+        const reverseDamp = state.forwardSpeed < -0.5 ? 0.6 : 1.0;
+        const followRate = (1.2 + 1.8 * speedFactor) * reverseDamp;
+        const alpha = 1 - Math.exp(-followRate * safeDt);
+        this.yaw = wrapAngle(this.yaw + yawDelta * alpha);
+      }
     }
 
     // Smoothly adapt framing for narrow portrait viewports
@@ -177,34 +194,53 @@ export class FollowCamera {
     const portraitAlpha = 1 - Math.exp(-6.0 * safeDt);
     this.portraitBlend += (portraitTarget - this.portraitBlend) * portraitAlpha;
 
-    // Smooth zoom damping (with portrait pullback bonus)
-    const desiredDistance = this.targetDistance + PORTRAIT_DISTANCE_BONUS * this.portraitBlend;
+    // Subtle pullback during wheel stumble so mouse tumble & deck stay comfortably framed
+    const stumbleTarget = isStumbling
+      ? state.animState === 'recovering'
+        ? clamp(1 - (state.recoveryProgress - 0.55) / 0.45, 0, 1) * 0.6
+        : 1.0
+      : 0;
+    const stumbleAlpha = 1 - Math.exp(-7.0 * safeDt);
+    this.stumbleBlend += (stumbleTarget - this.stumbleBlend) * stumbleAlpha;
+
+    // Smooth zoom damping (with portrait pullback bonus + subtle stumble framing margin)
+    const desiredDistance =
+      this.targetDistance +
+      PORTRAIT_DISTANCE_BONUS * this.portraitBlend +
+      0.55 * this.stumbleBlend;
     const zoomAlpha = 1 - Math.exp(-10.0 * safeDt);
     this.distance += (desiredDistance - this.distance) * zoomAlpha;
 
     // Look target slightly above wheel center with subtle forward velocity lead
     const forwardX = -Math.sin(state.headingYaw);
     const forwardZ = -Math.cos(state.headingYaw);
-    const lead = clamp(state.forwardSpeed * 0.065, -0.35, 0.85);
-    const crouchDrop = state.chargeRatio * 0.14;
+    const lead =
+      state.fellFromSky || isStumbling
+        ? 0
+        : clamp(state.forwardSpeed * 0.065, -0.35, 0.85);
+    const crouchDrop = isStumbling || state.fellFromSky ? 0 : state.chargeRatio * 0.14;
+    const lookHeight = 0.95 - 0.22 * this.stumbleBlend - crouchDrop;
 
     this.desiredLookTarget.set(
       state.position.x + forwardX * lead,
-      state.position.y + 0.95 - crouchDrop,
+      state.position.y + lookHeight,
       state.position.z + forwardZ * lead,
     );
 
-    const targetAlpha = 1 - Math.exp(-12.5 * safeDt);
+    const targetRate = isStumbling ? 8.5 : 12.5;
+    const targetAlpha = 1 - Math.exp(-targetRate * safeDt);
     this.currentLookTarget.lerp(this.desiredLookTarget, targetAlpha);
 
     // Compute desired chase position behind camera yaw & pitch
     this.computeOrbitPosition(this.currentLookTarget, this.desiredCamPos);
 
-    const posAlpha = 1 - Math.exp(-9.5 * safeDt);
+    const posRate = isStumbling ? 7.5 : 9.5;
+    const posAlpha = 1 - Math.exp(-posRate * safeDt);
     this.currentCamPos.lerp(this.desiredCamPos, posAlpha);
 
     // Dynamic speed FOV boost (58 -> 68 deg, +8 deg in narrow portrait viewports)
-    const speedRatio = clamp((state.speed - 2.0) / 11.5, 0, 1);
+    const effectiveSpeed = isStumbling || state.fellFromSky ? 0 : state.speed;
+    const speedRatio = clamp((effectiveSpeed - 2.0) / 11.5, 0, 1);
     const baseFov = BASE_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
     const maxFov = MAX_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
     const desiredFov = baseFov + (maxFov - baseFov) * speedRatio;
@@ -270,10 +306,18 @@ export class FollowCamera {
 
   private isCoarsePointerDevice(): boolean {
     if (typeof window === 'undefined') return false;
+    const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean } })
+      .userAgentData;
+    const hasMobileUA =
+      uaData?.mobile === true || MOBILE_UA_REGEX.test(navigator.userAgent ?? '');
+    const fine = window.matchMedia?.('(pointer: fine)')?.matches ?? false;
+    const canHover = window.matchMedia?.('(hover: hover)')?.matches ?? false;
+    if (fine && canHover && !hasMobileUA) return false;
+
     const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
     const noHover = window.matchMedia?.('(hover: none)')?.matches ?? false;
     const hasTouch = (navigator.maxTouchPoints ?? 0) > 0;
-    return coarse || (noHover && hasTouch);
+    return (coarse && noHover) || (hasMobileUA && hasTouch);
   }
 
   private isIgnoredTouchTarget(target: EventTarget | null): boolean {

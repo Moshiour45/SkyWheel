@@ -7,7 +7,7 @@ export interface EnvironmentOptions {
 
 interface CloudPuffData {
   x: number;
-  y: number;
+  relY: number;
   z: number;
   sx: number;
   sy: number;
@@ -162,6 +162,13 @@ function createRng(seed: number): () => number {
   };
 }
 
+function wrapAround(val: number, center: number, span: number): number {
+  const half = span * 0.5;
+  let offset = (val - center + half) % span;
+  if (offset < 0) offset += span;
+  return center - half + offset;
+}
+
 export class Environment {
   private readonly scene: THREE.Scene;
   private readonly root = new THREE.Group();
@@ -196,11 +203,11 @@ export class Environment {
   private readonly tmpColor = new THREE.Color();
   private readonly hiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
-  // Cloud sea wrap corridor centered around the 200m course
-  private readonly cloudMinX = -165;
-  private readonly cloudMaxX = 185;
-  private readonly cloudMinZ = -290;
-  private readonly cloudMaxZ = 75;
+  // Infinite player-centered toroidal cloud sea span & smoothed vertical anchor
+  private readonly cloudSpanX = 360;
+  private readonly cloudSpanZ = 360;
+  private cloudBaseY = -18;
+  private horizonBaseY = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -276,7 +283,7 @@ export class Environment {
 
     // 4. Distant horizon cumulus ring
     this.horizonCloudMesh = this.createHorizonClouds(densityScale);
-    this.updateHorizonClouds(0, { x: 0, y: 0, z: -90 });
+    this.updateHorizonClouds(0, { x: 0, y: 0, z: 0 });
     this.root.add(this.horizonCloudMesh);
 
     // 5. Subtle sunlit floating motes around the player
@@ -336,11 +343,12 @@ export class Environment {
     ];
 
     for (let c = 0; c < clusterCount; c++) {
-      // Distribute across 3 altitude layers between y = -16 and -38
+      // Distribute across 3 altitude layers relative to cloudBaseY (default y = -18 -> -16 to -38)
       const layer = c % 3;
-      const baseY = layer === 0 ? -17.5 - rng() * 5.0 : layer === 1 ? -23.5 - rng() * 6.5 : -30.5 - rng() * 7.0;
-      const cx = this.cloudMinX + rng() * (this.cloudMaxX - this.cloudMinX);
-      const cz = this.cloudMinZ + rng() * (this.cloudMaxZ - this.cloudMinZ);
+      const baseRelY =
+        layer === 0 ? 0.5 - rng() * 5.0 : layer === 1 ? -5.5 - rng() * 6.5 : -12.5 - rng() * 7.0;
+      const cx = (rng() - 0.5) * this.cloudSpanX;
+      const cz = (rng() - 0.5) * this.cloudSpanZ;
       const clusterScale = (layer === 0 ? 1.0 : layer === 1 ? 1.35 : 1.7) * (0.8 + rng() * 0.55);
       const driftX = (0.55 + rng() * 0.65) * (layer === 0 ? 1.1 : 0.72);
       const driftZ = (rng() - 0.5) * 0.22;
@@ -353,7 +361,7 @@ export class Environment {
         const offsetDist = isCenter ? 0 : (3.2 + rng() * 4.4) * clusterScale;
         const px = cx + Math.cos(angle) * offsetDist;
         const pz = cz + Math.sin(angle) * offsetDist * 0.85;
-        const py = Math.max(-38, Math.min(-16, baseY + (isCenter ? 1.1 : (rng() - 0.5) * 1.4)));
+        const relY = Math.max(-20, Math.min(2, baseRelY + (isCenter ? 1.1 : (rng() - 0.5) * 1.4)));
 
         const sx = (isCenter ? 6.6 : 4.2 + rng() * 3.4) * clusterScale;
         const sy = (isCenter ? 2.8 : 1.8 + rng() * 1.35) * clusterScale;
@@ -361,7 +369,7 @@ export class Environment {
 
         puffs.push({
           x: px,
-          y: py,
+          relY,
           z: pz,
           sx,
           sy,
@@ -403,7 +411,7 @@ export class Environment {
 
     for (let i = 0; i < puffs.length; i++) {
       const pf = puffs[i];
-      this.dummy.position.set(pf.x, pf.y, pf.z);
+      this.dummy.position.set(pf.x, this.cloudBaseY + pf.relY, pf.z);
       this.dummy.rotation.set(0, pf.rotY, 0);
       this.dummy.scale.set(pf.sx, pf.sy, pf.sz);
       this.dummy.updateMatrix();
@@ -806,9 +814,9 @@ export class Environment {
     for (let i = 0; i < this.horizonClouds.length; i++) {
       const c = this.horizonClouds[i];
       const a = c.angle + elapsed * c.angularSpeed;
-      const px = center.x * 0.65 + Math.cos(a) * c.radius;
-      const pz = center.z * 0.65 + Math.sin(a) * c.radius;
-      const py = c.y + Math.sin(elapsed * 0.25 + i) * 0.6;
+      const px = center.x + Math.cos(a) * c.radius;
+      const pz = center.z + Math.sin(a) * c.radius;
+      const py = this.horizonBaseY + c.y + Math.sin(elapsed * 0.25 + i) * 0.6;
 
       this.dummy.position.set(px, py, pz);
       this.dummy.rotation.set(0, c.rotY - a * 0.2, 0);
@@ -822,8 +830,20 @@ export class Environment {
   public update(dt: number, elapsed: number, playerPos: Vec3): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
 
-    // 1. Keep sky dome centered on player horizontally & animate cirrus drift
-    this.skyMesh.position.set(playerPos.x, 0, playerPos.z);
+    // Smoothly track player altitude for endless cloud sea & horizon (snap on large teleports)
+    const targetCloudBaseY = playerPos.y - 18;
+    const targetHorizonBaseY = playerPos.y;
+    if (Math.abs(targetCloudBaseY - this.cloudBaseY) > 14) {
+      this.cloudBaseY = targetCloudBaseY;
+      this.horizonBaseY = targetHorizonBaseY;
+    } else {
+      const followT = 1 - Math.exp(-safeDt * 2.4);
+      this.cloudBaseY += (targetCloudBaseY - this.cloudBaseY) * followT;
+      this.horizonBaseY += (targetHorizonBaseY - this.horizonBaseY) * followT;
+    }
+
+    // 1. Keep sky dome centered on player & animate cirrus drift
+    this.skyMesh.position.set(playerPos.x, this.horizonBaseY, playerPos.z);
     this.skyMaterial.uniforms.uTime.value = elapsed;
 
     // 2. Follow playerPos with primary sun shadow frustum (razor sharp shadows across full course)
@@ -833,20 +853,13 @@ export class Environment {
       .addScaledVector(this.sunDir, 54);
     this.sunLight.target.updateMatrixWorld();
 
-    // 3. Drift multi-layered cloud sea below the course
-    const spanX = this.cloudMaxX - this.cloudMinX;
-    const spanZ = this.cloudMaxZ - this.cloudMinZ;
+    // 3. Drift multi-layered cloud sea with infinite player-centered toroidal wrap
     for (let i = 0; i < this.cloudSeaPuffs.length; i++) {
       const pf = this.cloudSeaPuffs[i];
-      pf.x += pf.driftX * safeDt;
-      pf.z += pf.driftZ * safeDt;
+      pf.x = wrapAround(pf.x + pf.driftX * safeDt, playerPos.x, this.cloudSpanX);
+      pf.z = wrapAround(pf.z + pf.driftZ * safeDt, playerPos.z, this.cloudSpanZ);
 
-      if (pf.x > this.cloudMaxX) pf.x -= spanX;
-      else if (pf.x < this.cloudMinX) pf.x += spanX;
-      if (pf.z > this.cloudMaxZ) pf.z -= spanZ;
-      else if (pf.z < this.cloudMinZ) pf.z += spanZ;
-
-      const bobY = pf.y + Math.sin(elapsed * pf.bobSpeed + pf.bobPhase) * pf.bobAmp;
+      const bobY = this.cloudBaseY + pf.relY + Math.sin(elapsed * pf.bobSpeed + pf.bobPhase) * pf.bobAmp;
       this.dummy.position.set(pf.x, bobY, pf.z);
       this.dummy.rotation.set(0, pf.rotY, 0);
       this.dummy.scale.set(pf.sx, pf.sy, pf.sz);
@@ -855,7 +868,7 @@ export class Environment {
     }
     this.cloudSeaMesh.instanceMatrix.needsUpdate = true;
 
-    // 4. Slowly drift distant horizon clouds
+    // 4. Slowly drift distant horizon clouds anchored 1:1 to player XZ & altitude
     this.updateHorizonClouds(elapsed, playerPos);
 
     // 5. Drift sunlit floating motes around the player
