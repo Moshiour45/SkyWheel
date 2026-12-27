@@ -1,8 +1,11 @@
 import {
   COSMETIC_CATALOG,
+  ensureActiveMissions,
   getCosmeticProgressLabel,
   getDailySeedInfo,
+  getMouseRankInfo,
   isCosmeticUnlocked,
+  MOUSE_RANKS,
   sanitizeNickname,
 } from './progression.ts';
 import {
@@ -16,12 +19,15 @@ import {
   type HudSnapshot,
   type LeaderboardEntry,
   type LeaderboardScope,
+  type MissionItem,
+  type MouseRankInfo,
   type PhysicsConfig,
   type PlayerProfile,
   type ScarfId,
   type ScorePopupVariant,
   type SkyBiomeId,
   type TuningSliderSpec,
+  type WeatherEventKind,
 } from './types.ts';
 
 export interface UICallbacks {
@@ -39,7 +45,18 @@ export interface UICallbacks {
   onRequestLeaderboard: (scope: LeaderboardScope) => Promise<LeaderboardEntry[]>;
 }
 
-type BannerVariant = 'checkpoint' | 'wipeout' | 'info' | 'tier' | 'strike' | 'biome';
+export type BannerVariant =
+  | 'checkpoint'
+  | 'wipeout'
+  | 'info'
+  | 'tier'
+  | 'strike'
+  | 'biome'
+  | 'umbrella'
+  | 'trick'
+  | 'weather'
+  | 'landmark'
+  | 'mission';
 
 interface SliderBinding {
   spec: TuningSliderSpec;
@@ -97,6 +114,51 @@ const BANNER_VARIANT_CLASSES: Record<BannerVariant, readonly string[]> = {
     'bg-indigo-950/90',
     'text-cyan-100',
     'shadow-[0_14px_44px_rgba(56,189,248,0.42)]',
+  ],
+  umbrella: [
+    'border-sky-300/85',
+    'bg-gradient-to-r',
+    'from-sky-900/95',
+    'via-cyan-900/95',
+    'to-sky-900/95',
+    'text-sky-100',
+    'shadow-[0_14px_46px_rgba(56,189,248,0.52)]',
+  ],
+  trick: [
+    'border-cyan-200/85',
+    'bg-gradient-to-r',
+    'from-cyan-900/95',
+    'via-amber-900/95',
+    'to-cyan-900/95',
+    'text-yellow-100',
+    'shadow-[0_14px_48px_rgba(34,211,238,0.52)]',
+  ],
+  weather: [
+    'border-amber-200/80',
+    'bg-gradient-to-r',
+    'from-indigo-950/95',
+    'via-sky-900/95',
+    'to-amber-900/95',
+    'text-amber-100',
+    'shadow-[0_14px_44px_rgba(250,204,21,0.42)]',
+  ],
+  landmark: [
+    'border-fuchsia-300/85',
+    'bg-gradient-to-r',
+    'from-fuchsia-950/95',
+    'via-amber-900/95',
+    'to-rose-950/95',
+    'text-amber-100',
+    'shadow-[0_14px_48px_rgba(232,121,249,0.5)]',
+  ],
+  mission: [
+    'border-emerald-300/85',
+    'bg-gradient-to-r',
+    'from-emerald-950/95',
+    'via-teal-900/95',
+    'to-amber-950/95',
+    'text-emerald-100',
+    'shadow-[0_14px_46px_rgba(16,185,129,0.5)]',
   ],
 };
 
@@ -168,6 +230,8 @@ export class GameUI {
   private readonly modeDailyBtn: HTMLButtonElement;
   private readonly modeDailyLabel: HTMLElement;
   private readonly titleBestScore: HTMLElement | null;
+  private readonly titleRankBadge: HTMLElement | null;
+  private readonly titleMissions: HTMLElement | null;
   private readonly controlsGrid: HTMLElement | null;
   private readonly titleShortcutsHint: HTMLElement | null;
   private readonly playBtn: HTMLButtonElement;
@@ -182,6 +246,10 @@ export class GameUI {
   private readonly wedgesPill: HTMLElement;
   private readonly tumblesPill: HTMLElement;
   private readonly timerPill: HTMLElement;
+  private readonly powerupUmbrellaPill: HTMLElement;
+  private readonly powerupMagnetPill: HTMLElement;
+  private readonly powerupMegaPill: HTMLElement;
+  private readonly weatherPill: HTMLElement;
   private readonly musicBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly resetBtn: HTMLButtonElement;
@@ -202,6 +270,9 @@ export class GameUI {
   private readonly gameoverBadge: HTMLElement;
   private readonly gameoverTitle: HTMLElement;
   private readonly goModeTag: HTMLElement;
+  private readonly goRankupBanner: HTMLElement | null;
+  private readonly goRankBadge: HTMLElement | null;
+  private readonly goMissions: HTMLElement | null;
   private readonly goUnlocks: HTMLElement;
   private readonly goUnlocksList: HTMLElement;
   private readonly goScore: HTMLElement;
@@ -211,6 +282,8 @@ export class GameUI {
   private readonly goWedges: HTMLElement;
   private readonly goStrikes: HTMLElement;
   private readonly goCloseCalls: HTMLElement;
+  private readonly goTricks: HTMLElement | null;
+  private readonly goHoopsSaves: HTMLElement | null;
   private readonly goTumbles: HTMLElement;
   private readonly goTime: HTMLElement;
   private readonly goZone: HTMLElement;
@@ -262,6 +335,12 @@ export class GameUI {
   private lastWedgesText = '';
   private lastTumblesText = '';
   private lastTimerText = '';
+  private lastUmbrellaVisible: boolean | null = null;
+  private lastMagnetText = '';
+  private lastMagnetVisible: boolean | null = null;
+  private lastMegaText = '';
+  private lastMegaVisible: boolean | null = null;
+  private lastWeatherKind: WeatherEventKind | null = null;
   private lastHintsFaded: boolean | null = null;
   private lastGaugeVisible: boolean | null = null;
 
@@ -273,6 +352,8 @@ export class GameUI {
     this.modeDailyBtn = requireElement<HTMLButtonElement>('mode-daily-btn');
     this.modeDailyLabel = requireElement<HTMLElement>('mode-daily-label');
     this.titleBestScore = document.getElementById('title-best-score');
+    this.titleRankBadge = document.getElementById('title-rank-badge');
+    this.titleMissions = document.getElementById('title-missions');
     this.controlsGrid =
       document.getElementById('controls-grid') ??
       this.titleOverlay.querySelector<HTMLElement>('.controls-grid');
@@ -289,6 +370,10 @@ export class GameUI {
     this.wedgesPill = requireElement<HTMLElement>('wedges-pill');
     this.tumblesPill = requireElement<HTMLElement>('tumbles-pill');
     this.timerPill = requireElement<HTMLElement>('timer-pill');
+    this.powerupUmbrellaPill = requireElement<HTMLElement>('powerup-umbrella');
+    this.powerupMagnetPill = requireElement<HTMLElement>('powerup-magnet');
+    this.powerupMegaPill = requireElement<HTMLElement>('powerup-mega');
+    this.weatherPill = requireElement<HTMLElement>('weather-pill');
     this.musicBtn = requireElement<HTMLButtonElement>('music-btn');
     this.muteBtn = requireElement<HTMLButtonElement>('mute-btn');
     this.resetBtn = requireElement<HTMLButtonElement>('reset-btn');
@@ -309,6 +394,9 @@ export class GameUI {
     this.gameoverBadge = requireElement<HTMLElement>('gameover-badge');
     this.gameoverTitle = requireElement<HTMLElement>('gameover-title');
     this.goModeTag = requireElement<HTMLElement>('go-mode-tag');
+    this.goRankupBanner = document.getElementById('go-rankup-banner');
+    this.goRankBadge = document.getElementById('go-rank-badge');
+    this.goMissions = document.getElementById('go-missions');
     this.goUnlocks = requireElement<HTMLElement>('go-unlocks');
     this.goUnlocksList = requireElement<HTMLElement>('go-unlocks-list');
     this.goScore = requireElement<HTMLElement>('go-score');
@@ -318,6 +406,8 @@ export class GameUI {
     this.goWedges = requireElement<HTMLElement>('go-wedges');
     this.goStrikes = requireElement<HTMLElement>('go-strikes');
     this.goCloseCalls = requireElement<HTMLElement>('go-closecalls');
+    this.goTricks = document.getElementById('go-tricks');
+    this.goHoopsSaves = document.getElementById('go-hoops-saves');
     this.goTumbles = requireElement<HTMLElement>('go-tumbles');
     this.goTime = requireElement<HTMLElement>('go-time');
     this.goZone = requireElement<HTMLElement>('go-zone');
@@ -407,6 +497,19 @@ export class GameUI {
         ? `📅 ${stats.dailyLabel || this.dailyLabel}`
         : '☀️ Classic Skyway';
 
+    // Mouse Rank badge & Rank-Up celebration banner
+    if (this.goRankBadge && stats.rankInfo) {
+      this.renderRankBadge(this.goRankBadge, stats.rankInfo);
+    }
+    if (this.goRankupBanner) {
+      if (stats.rankedUp && stats.rankInfo) {
+        this.goRankupBanner.textContent = `🎖️ RANK UP! Rank ${stats.rankInfo.rank} • ${stats.rankInfo.title} (+${stats.rankInfo.scoreBonusPct}% Score Bonus!)`;
+        this.goRankupBanner.classList.remove('hidden');
+      } else {
+        this.goRankupBanner.classList.add('hidden');
+      }
+    }
+
     // Newly Unlocked golden callout
     this.goUnlocksList.textContent = '';
     if (stats.newlyUnlocked && stats.newlyUnlocked.length > 0) {
@@ -429,12 +532,22 @@ export class GameUI {
     this.goWedges.textContent = formatInt(stats.wedgesCollected);
     this.goStrikes.textContent = formatInt(stats.strikes);
     this.goCloseCalls.textContent = formatInt(stats.closeCalls);
+    if (this.goTricks) {
+      this.goTricks.textContent = formatInt(stats.tricksLanded);
+    }
+    if (this.goHoopsSaves) {
+      this.goHoopsSaves.textContent = `🎪 ${formatInt(stats.hoopsCleared)} • ☂️ ${formatInt(stats.umbrellaSaves)}`;
+    }
     this.goTumbles.textContent = formatInt(stats.tumbles);
     this.goTime.textContent = formatTime(stats.elapsedSec);
 
     const tierTag = stats.tier > 0 ? ` (T${stats.tier})` : '';
     const biomeSegment = stats.biomeName ? ` • ${stats.biomeName}` : '';
     this.goZone.textContent = `${stats.zoneName}${tierTag}${biomeSegment}`;
+
+    if (this.goMissions && this.profile) {
+      this.renderMissionsList(this.goMissions, ensureActiveMissions(this.profile));
+    }
 
     this.resetShareButtonLabel();
     this.gameoverOverlay.classList.remove('hidden');
@@ -497,6 +610,59 @@ export class GameUI {
     if (timerText !== this.lastTimerText) {
       this.lastTimerText = timerText;
       this.timerPill.textContent = timerText;
+    }
+
+    // Power-Up Status Pills (each hidden unless active)
+    const showUmbrella = Boolean(snapshot.hasUmbrella);
+    if (showUmbrella !== this.lastUmbrellaVisible) {
+      this.lastUmbrellaVisible = showUmbrella;
+      this.powerupUmbrellaPill.classList.toggle('hidden', !showUmbrella);
+    }
+
+    const showMagnet = snapshot.magnetRemaining > 0.05;
+    if (showMagnet !== this.lastMagnetVisible) {
+      this.lastMagnetVisible = showMagnet;
+      this.powerupMagnetPill.classList.toggle('hidden', !showMagnet);
+    }
+    if (showMagnet) {
+      const magnetText = `🧲 ${snapshot.magnetRemaining.toFixed(1)}s`;
+      if (magnetText !== this.lastMagnetText) {
+        this.lastMagnetText = magnetText;
+        this.powerupMagnetPill.textContent = magnetText;
+      }
+    }
+
+    const showMega = snapshot.megaRemaining > 0.05;
+    if (showMega !== this.lastMegaVisible) {
+      this.lastMegaVisible = showMega;
+      this.powerupMegaPill.classList.toggle('hidden', !showMega);
+    }
+    if (showMega) {
+      const megaText = `🧀 MEGA ${snapshot.megaRemaining.toFixed(1)}s`;
+      if (megaText !== this.lastMegaText) {
+        this.lastMegaText = megaText;
+        this.powerupMegaPill.textContent = megaText;
+      }
+    }
+
+    // Dynamic Weather Pill (hidden when 'none')
+    const weatherKind = snapshot.weatherKind ?? 'none';
+    if (weatherKind !== this.lastWeatherKind) {
+      this.lastWeatherKind = weatherKind;
+      if (weatherKind === 'none') {
+        this.weatherPill.classList.add('hidden');
+        this.weatherPill.classList.remove('weather-cheese-rain');
+      } else {
+        this.weatherPill.classList.remove('hidden');
+        this.weatherPill.classList.toggle('weather-cheese-rain', weatherKind === 'cheeseRain');
+        if (weatherKind === 'windLeft') {
+          this.weatherPill.textContent = '💨 Crosswind ←';
+        } else if (weatherKind === 'windRight') {
+          this.weatherPill.textContent = '💨 Crosswind →';
+        } else {
+          this.weatherPill.textContent = '🧀 Cheese Rain!';
+        }
+      }
     }
 
     // Radial jump charge gauge
@@ -659,10 +825,27 @@ export class GameUI {
 
   public syncProfile(profile: PlayerProfile): void {
     this.profile = profile;
+    const missions = ensureActiveMissions(profile);
+    const rankInfo = getMouseRankInfo(profile.rankXp);
+
     if (document.activeElement !== this.lbNicknameInput) {
       this.lbNicknameInput.value = profile.nickname;
     }
     this.updateTitleBestDisplay();
+
+    if (this.titleRankBadge) {
+      this.renderRankBadge(this.titleRankBadge, rankInfo);
+    }
+    if (this.titleMissions) {
+      this.renderMissionsList(this.titleMissions, missions);
+    }
+    if (this.goRankBadge) {
+      this.renderRankBadge(this.goRankBadge, rankInfo);
+    }
+    if (this.goMissions) {
+      this.renderMissionsList(this.goMissions, missions);
+    }
+
     if (!this.wardrobeOverlay.classList.contains('hidden')) {
       this.renderWardrobe();
     }
@@ -726,6 +909,159 @@ export class GameUI {
     } else {
       this.titleBestScore.classList.add('hidden');
     }
+  }
+
+  private renderRankBadge(container: HTMLElement, rankInfo: MouseRankInfo): void {
+    container.textContent = '';
+
+    const isMaxRank = rankInfo.rank >= MOUSE_RANKS.length;
+    const currentTierSpec = MOUSE_RANKS[Math.max(0, Math.min(rankInfo.rank - 1, MOUSE_RANKS.length - 1))];
+    const tierFloor = currentTierSpec.minXp;
+    const tierSpan = Math.max(1, rankInfo.nextRankXp - tierFloor);
+    const pct = isMaxRank
+      ? 100
+      : clamp(((rankInfo.currentXp - tierFloor) / tierSpan) * 100, 0, 100);
+
+    const card = document.createElement('div');
+    card.className =
+      'rounded-2xl border border-amber-300/35 bg-gradient-to-r from-amber-950/60 via-slate-900/75 to-amber-950/55 px-3 py-2 text-left shadow-inner';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'flex items-center justify-between gap-2';
+
+    const left = document.createElement('div');
+    left.className = 'flex min-w-0 items-center gap-1.5';
+
+    const rankChip = document.createElement('span');
+    rankChip.className =
+      'shrink-0 rounded-full bg-amber-300 px-2 py-0.5 font-mono text-[10px] font-black text-slate-950';
+    rankChip.textContent = `R${rankInfo.rank}`;
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'truncate text-xs font-extrabold text-amber-100';
+    titleEl.textContent = rankInfo.title;
+
+    left.append(rankChip, titleEl);
+
+    const bonusChip = document.createElement('span');
+    bonusChip.className =
+      'shrink-0 rounded-full border border-emerald-300/40 bg-emerald-500/18 px-2 py-0.5 font-mono text-[10px] font-extrabold text-emerald-200';
+    bonusChip.textContent =
+      rankInfo.scoreBonusPct > 0 ? `+${rankInfo.scoreBonusPct}% pts` : '+0% pts';
+
+    topRow.append(left, bonusChip);
+
+    const barRow = document.createElement('div');
+    barRow.className = 'mt-1.5 flex items-center gap-2';
+
+    const track = document.createElement('div');
+    track.className = 'h-1.5 flex-1 overflow-hidden rounded-full bg-white/12';
+
+    const fill = document.createElement('div');
+    fill.className =
+      'h-full rounded-full bg-gradient-to-r from-amber-300 via-yellow-300 to-emerald-300 transition-all duration-300';
+    fill.style.width = `${pct.toFixed(1)}%`;
+    track.append(fill);
+
+    const xpLabel = document.createElement('span');
+    xpLabel.className = 'shrink-0 font-mono text-[10px] font-bold text-amber-200/80 tabular-nums';
+    xpLabel.textContent = isMaxRank
+      ? `${formatInt(rankInfo.currentXp)} XP • MAX`
+      : `${formatInt(rankInfo.currentXp)}/${formatInt(rankInfo.nextRankXp)} XP`;
+
+    barRow.append(track, xpLabel);
+    card.append(topRow, barRow);
+    container.append(card);
+  }
+
+  private renderMissionsList(container: HTMLElement, missions: readonly MissionItem[]): void {
+    container.textContent = '';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'rounded-2xl border border-white/10 bg-white/5 px-3 py-2';
+
+    const header = document.createElement('div');
+    header.className = 'mb-1.5 flex items-center justify-between';
+
+    const title = document.createElement('span');
+    title.className = 'text-[10px] font-extrabold tracking-wider text-amber-300/90 uppercase';
+    title.textContent = '🎯 Active Missions';
+
+    const completedCount = missions.filter((m) => m.completed).length;
+    const countBadge = document.createElement('span');
+    countBadge.className = 'font-mono text-[10px] font-bold text-amber-100/70 tabular-nums';
+    countBadge.textContent = `${completedCount}/${missions.length} Done`;
+
+    header.append(title, countBadge);
+    wrap.append(header);
+
+    const list = document.createElement('div');
+    list.className = 'space-y-1.5';
+
+    for (const mission of missions) {
+      const pct = clamp((mission.progress / Math.max(1, mission.target)) * 100, 0, 100);
+
+      const row = document.createElement('div');
+      row.className = [
+        'rounded-xl border px-2.5 py-1.5',
+        mission.completed
+          ? 'border-emerald-300/45 bg-emerald-950/45'
+          : 'border-white/8 bg-slate-900/55',
+      ].join(' ');
+
+      const line = document.createElement('div');
+      line.className = 'flex items-center justify-between gap-2';
+
+      const labelWrap = document.createElement('div');
+      labelWrap.className = 'flex min-w-0 items-center gap-1.5';
+
+      const icon = document.createElement('span');
+      icon.className = mission.completed
+        ? 'shrink-0 text-[11px] font-black text-emerald-300'
+        : 'shrink-0 text-[10px] text-amber-300/80';
+      icon.textContent = mission.completed ? '✓' : '▸';
+
+      const label = document.createElement('span');
+      label.className = [
+        'truncate text-[11px] font-bold',
+        mission.completed ? 'text-emerald-200 line-through decoration-emerald-300/60' : 'text-amber-50/90',
+      ].join(' ');
+      label.textContent = mission.label;
+
+      labelWrap.append(icon, label);
+
+      const meta = document.createElement('div');
+      meta.className = 'flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums';
+
+      const prog = document.createElement('span');
+      prog.className = mission.completed ? 'font-bold text-emerald-300' : 'font-semibold text-amber-200/80';
+      prog.textContent = `${formatInt(mission.progress)}/${formatInt(mission.target)}`;
+
+      const xpChip = document.createElement('span');
+      xpChip.className = mission.completed
+        ? 'rounded-full bg-emerald-400/25 px-1.5 py-0.2 text-[9px] font-black text-emerald-200'
+        : 'rounded-full bg-amber-400/18 px-1.5 py-0.2 text-[9px] font-extrabold text-amber-200';
+      xpChip.textContent = `+${mission.xpReward}XP`;
+
+      meta.append(prog, xpChip);
+      line.append(labelWrap, meta);
+
+      const track = document.createElement('div');
+      track.className = 'mt-1 h-1 overflow-hidden rounded-full bg-white/10';
+
+      const fill = document.createElement('div');
+      fill.className = mission.completed
+        ? 'h-full rounded-full bg-emerald-400'
+        : 'h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300';
+      fill.style.width = `${pct.toFixed(1)}%`;
+
+      track.append(fill);
+      row.append(line, track);
+      list.append(row);
+    }
+
+    wrap.append(list);
+    container.append(wrap);
   }
 
   private closeModals(): void {
@@ -1011,7 +1347,7 @@ export class GameUI {
     const items: Array<{ keys: readonly string[]; desc: string }> = touchMode
       ? [
           { keys: ['Left Stick'], desc: 'Roll / Reverse / Carve' },
-          { keys: ['Hold HOP'], desc: 'Charge & Jump' },
+          { keys: ['HOP / TRICK'], desc: 'Hold Hop • Tap Air Trick' },
           { keys: ['Drag Screen'], desc: 'Aim Camera' },
           { keys: ['Pinch'], desc: 'Zoom' },
         ]
@@ -1019,7 +1355,7 @@ export class GameUI {
           { keys: ['Mouse'], desc: 'Aim Camera & Direction' },
           { keys: ['W', 'S'], desc: 'Roll Forward / Reverse' },
           { keys: ['A', 'D'], desc: 'Carve & Steer' },
-          { keys: ['Space'], desc: 'Hold & Release to Hop' },
+          { keys: ['Space', 'Q', 'E'], desc: 'Hop & Mid-Air Tricks' },
         ];
 
     for (const item of items) {

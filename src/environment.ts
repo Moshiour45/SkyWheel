@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SkyBiomeInfo, Vec3 } from './types';
+import type { SkyBiomeInfo, Vec3, WeatherEventKind } from './types';
 
 export const SKY_BIOMES: readonly SkyBiomeInfo[] = [
   { id: 'morning', name: 'Sunlit Morning', minDistance: 0 },
@@ -189,6 +189,16 @@ interface MoteData {
   phase: number;
   speed: number;
   scale: number;
+}
+
+interface WindRibbonData {
+  ox: number;
+  oy: number;
+  oz: number;
+  length: number;
+  thickness: number;
+  speedMul: number;
+  phase: number;
 }
 
 interface ParticleSlot {
@@ -401,6 +411,18 @@ export class Environment {
   private readonly motes: MoteData[] = [];
   private fireflyFactor = 0;
   private moteScaleMul = 1;
+  private readonly baseBiomeMoteColor = new THREE.Color(0xffffff);
+  private baseBiomeMoteOpacity = 0.62;
+  private readonly cheeseRainGoldColor = new THREE.Color(0xffc933);
+
+  private readonly windRibbonMesh: THREE.InstancedMesh;
+  private readonly windRibbonMaterial: THREE.MeshBasicMaterial;
+  private readonly windRibbons: WindRibbonData[] = [];
+  private weatherKind: WeatherEventKind = 'none';
+  private windStrength = 0;
+  private windRibbonBlend = 0;
+  private cheeseRainBlend = 0;
+  private cheeseRainFallY = 0;
 
   private readonly crumbPool: ParticlePool;
   private readonly dustPool: ParticlePool;
@@ -514,6 +536,11 @@ export class Environment {
     this.moteMesh = this.createSunlitMotes(densityScale);
     this.moteMaterial = this.moteMesh.material as THREE.MeshBasicMaterial;
     this.root.add(this.moteMesh);
+
+    // 5b. Pooled translucent white Wind Ribbons for crosswind gusts
+    this.windRibbonMesh = this.createWindRibbons();
+    this.windRibbonMaterial = this.windRibbonMesh.material as THREE.MeshBasicMaterial;
+    this.root.add(this.windRibbonMesh);
 
     // 6. Pooled InstancedMesh particle systems
     const crumbGeo = new THREE.DodecahedronGeometry(0.088, 0);
@@ -749,6 +776,48 @@ export class Environment {
     return mesh;
   }
 
+  private createWindRibbons(): THREE.InstancedMesh {
+    const rng = createRng(41927);
+    const count = 36;
+
+    for (let i = 0; i < count; i++) {
+      this.windRibbons.push({
+        ox: (rng() - 0.5) * 40,
+        oy: -1.2 + rng() * 11.5,
+        oz: -22 + rng() * 34,
+        length: 2.2 + rng() * 2.8,
+        thickness: 0.72 + rng() * 0.68,
+        speedMul: 0.78 + rng() * 0.62,
+        phase: rng() * Math.PI * 2,
+      });
+    }
+
+    const geo = new THREE.BoxGeometry(1.0, 0.032, 0.062);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.disposableGeometries.push(geo);
+    this.disposableMaterials.push(mat);
+
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+
+    const crispWhite = new THREE.Color(0xffffff);
+    const coolSkyTint = new THREE.Color(0xe6f7ff);
+    for (let i = 0; i < count; i++) {
+      mesh.setMatrixAt(i, this.hiddenMatrix);
+      mesh.setColorAt(i, i % 3 === 0 ? coolSkyTint : crispWhite);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+
+    return mesh;
+  }
+
   private createParticlePool(
     geometry: THREE.BufferGeometry,
     material: THREE.Material,
@@ -957,12 +1026,146 @@ export class Environment {
       t,
     );
 
-    this.moteMaterial.color.lerpColors(a.moteColor, b.moteColor, t);
-    this.moteMaterial.opacity = a.moteOpacity + (b.moteOpacity - a.moteOpacity) * t;
+    this.baseBiomeMoteColor.lerpColors(a.moteColor, b.moteColor, t);
+    this.baseBiomeMoteOpacity = a.moteOpacity + (b.moteOpacity - a.moteOpacity) * t;
+    this.moteMaterial.color.lerpColors(
+      this.baseBiomeMoteColor,
+      this.cheeseRainGoldColor,
+      this.cheeseRainBlend,
+    );
+    this.moteMaterial.opacity = Math.min(
+      1,
+      this.baseBiomeMoteOpacity + this.cheeseRainBlend * 0.28,
+    );
     this.moteScaleMul = a.moteScaleMul + (b.moteScaleMul - a.moteScaleMul) * t;
     this.fireflyFactor = a.fireflyFactor + (b.fireflyFactor - a.fireflyFactor) * t;
 
     return getSkyBiomeForDistance(d);
+  }
+
+  public setWeather(kind: WeatherEventKind, windStrength: number): void {
+    this.weatherKind = kind;
+    this.windStrength = Number.isFinite(windStrength) ? windStrength : 0;
+  }
+
+  public spawnHoopFireworks(pos: Vec3): void {
+    const fireworkColors = [
+      0xff3b6b, // magenta-coral
+      0xffd93d, // sunlit gold
+      0x38e8ff, // bright cyan
+      0x6bff8b, // festive mint
+      0xc76bff, // electric violet
+      0xff8c2b, // tangerine
+    ];
+
+    // Radial glowing firework ring burst in sparklePool
+    const ringCount = 26;
+    for (let i = 0; i < ringCount; i++) {
+      const { slot, index } = this.acquireSlot(this.sparklePool);
+      const angle = (i / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
+      const radialSpeed = 4.4 + Math.random() * 2.6;
+      const elev = (Math.random() - 0.25) * 2.6;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.72 + Math.random() * 0.45;
+      slot.x = pos.x + Math.cos(angle) * 0.45;
+      slot.y = pos.y + Math.sin(angle) * 0.45;
+      slot.z = pos.z + (Math.random() - 0.5) * 0.35;
+      slot.vx = Math.cos(angle) * radialSpeed;
+      slot.vy = Math.sin(angle) * radialSpeed * 0.85 + 1.4 + elev * 0.4;
+      slot.vz = (Math.random() - 0.5) * 2.6;
+      slot.rx = Math.random() * Math.PI;
+      slot.ry = Math.random() * Math.PI;
+      slot.rz = Math.random() * Math.PI;
+      slot.vrx = (Math.random() - 0.5) * 12;
+      slot.vry = (Math.random() - 0.5) * 12;
+      slot.vrz = (Math.random() - 0.5) * 12;
+      slot.baseScale = 0.85 + Math.random() * 0.75;
+      slot.gravity = -3.4;
+      slot.drag = 2.3;
+      slot.mode = 'sparkle';
+
+      this.tmpColor.setHex(fireworkColors[i % fireworkColors.length]);
+      this.sparklePool.mesh.setColorAt(index, this.tmpColor);
+    }
+    this.sparklePool.dirty = true;
+    if (this.sparklePool.mesh.instanceColor) {
+      this.sparklePool.mesh.instanceColor.needsUpdate = true;
+    }
+
+    // Companion festive confetti burst from hoop center
+    const confettiCount = 16;
+    for (let i = 0; i < confettiCount; i++) {
+      const { slot, index } = this.acquireSlot(this.confettiPool);
+      const angle = (i / confettiCount) * Math.PI * 2 + Math.random() * 0.25;
+      const speed = 2.6 + Math.random() * 3.4;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 1.15 + Math.random() * 0.65;
+      slot.x = pos.x + (Math.random() - 0.5) * 0.4;
+      slot.y = pos.y + (Math.random() - 0.5) * 0.4;
+      slot.z = pos.z + (Math.random() - 0.5) * 0.4;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = 2.4 + Math.random() * 3.4;
+      slot.vz = Math.sin(angle) * speed;
+      slot.rx = Math.random() * Math.PI * 2;
+      slot.ry = Math.random() * Math.PI * 2;
+      slot.rz = Math.random() * Math.PI * 2;
+      slot.vrx = (Math.random() - 0.5) * 14;
+      slot.vry = (Math.random() - 0.5) * 14;
+      slot.vrz = (Math.random() - 0.5) * 14;
+      slot.baseScale = 0.75 + Math.random() * 0.55;
+      slot.gravity = -6.2;
+      slot.drag = 1.8;
+      slot.mode = 'confetti';
+
+      this.tmpColor.setHex(fireworkColors[(i + 2) % fireworkColors.length]);
+      this.confettiPool.mesh.setColorAt(index, this.tmpColor);
+    }
+    this.confettiPool.dirty = true;
+    if (this.confettiPool.mesh.instanceColor) {
+      this.confettiPool.mesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  public spawnTrickBurst(pos: Vec3): void {
+    const trickColors = [0x38f2ff, 0x8ef9ff, 0xffdf4a, 0xffb824, 0xffffff];
+    const count = 28;
+
+    for (let i = 0; i < count; i++) {
+      const { slot, index } = this.acquireSlot(this.sparklePool);
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const speed = 2.8 + Math.random() * 2.9;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.48 + Math.random() * 0.34;
+      slot.x = pos.x + Math.cos(angle) * 0.28;
+      slot.y = pos.y + 0.15 + Math.random() * 0.35;
+      slot.z = pos.z + Math.sin(angle) * 0.28;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = 1.6 + Math.random() * 2.8;
+      slot.vz = Math.sin(angle) * speed;
+      slot.rx = Math.random() * Math.PI;
+      slot.ry = Math.random() * Math.PI;
+      slot.rz = Math.random() * Math.PI;
+      slot.vrx = (Math.random() - 0.5) * 14;
+      slot.vry = 8 + Math.random() * 8;
+      slot.vrz = (Math.random() - 0.5) * 14;
+      slot.baseScale = 0.72 + Math.random() * 0.72;
+      slot.gravity = -2.4;
+      slot.drag = 2.2;
+      slot.mode = 'sparkle';
+
+      this.tmpColor.setHex(trickColors[i % trickColors.length]);
+      this.sparklePool.mesh.setColorAt(index, this.tmpColor);
+    }
+    this.sparklePool.dirty = true;
+    if (this.sparklePool.mesh.instanceColor) {
+      this.sparklePool.mesh.instanceColor.needsUpdate = true;
+    }
   }
 
   public spawnFeverTrail(pos: Vec3): void {
@@ -1212,28 +1415,83 @@ export class Environment {
     // 4. Slowly drift distant horizon clouds anchored 1:1 to player XZ & altitude
     this.updateHorizonClouds(elapsed, playerPos);
 
-    // 5. Drift sunlit floating motes (warm glowing fireflies in twilight/aurora)
+    // 5. Drift sunlit floating motes (fireflies in twilight/aurora, golden-amber shimmer during cheeseRain)
+    const cheeseRainTarget = this.weatherKind === 'cheeseRain' ? 1 : 0;
+    const weatherFade = 1 - Math.exp(-safeDt * 4.5);
+    this.cheeseRainBlend += (cheeseRainTarget - this.cheeseRainBlend) * weatherFade;
+    if (this.cheeseRainBlend < 0.002 && cheeseRainTarget === 0) {
+      this.cheeseRainBlend = 0;
+    }
+    if (this.cheeseRainBlend > 0.001) {
+      this.cheeseRainFallY += safeDt * 4.8 * this.cheeseRainBlend;
+    }
+    this.moteMaterial.color.lerpColors(
+      this.baseBiomeMoteColor,
+      this.cheeseRainGoldColor,
+      this.cheeseRainBlend,
+    );
+    this.moteMaterial.opacity = Math.min(
+      1,
+      this.baseBiomeMoteOpacity + this.cheeseRainBlend * 0.28,
+    );
+
     const firefly = this.fireflyFactor;
-    const scaleMul = this.moteScaleMul;
+    const rainShimmer = this.cheeseRainBlend;
+    const scaleMul = this.moteScaleMul * (1 + rainShimmer * 0.28);
     for (let i = 0; i < this.motes.length; i++) {
       const m = this.motes[i];
       const wx = playerPos.x + ((((m.ox + elapsed * 0.45 - playerPos.x) % 38) + 57) % 38 - 19);
       const wz = playerPos.z + ((((m.oz + elapsed * 0.25 - playerPos.z) % 38) + 57) % 38 - 19);
+      const rawOy = m.oy - this.cheeseRainFallY * (0.75 + m.speed * 0.5);
+      const wrappedOy = ((((rawOy + 2) % 16) + 16) % 16) - 2;
       const wy =
         playerPos.y +
-        m.oy +
-        Math.sin(elapsed * (m.speed + firefly * 0.45) + m.phase) * (0.65 + firefly * 0.35);
-      const basePulse = 0.65 + 0.35 * Math.sin(elapsed * 2.2 + m.phase);
+        wrappedOy +
+        Math.sin(elapsed * (m.speed + firefly * 0.45 + rainShimmer * 1.4) + m.phase) *
+          (0.65 + firefly * 0.35);
+      const basePulse = 0.65 + 0.35 * Math.sin(elapsed * (2.2 + rainShimmer * 5.2) + m.phase);
       const fireflyBlink = 0.28 + 1.05 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * 3.8 + m.phase * 1.7), 2.0);
       const pulse = m.scale * scaleMul * (basePulse * (1 - firefly) + fireflyBlink * firefly);
 
       this.dummy.position.set(wx, wy, wz);
-      this.dummy.rotation.set(elapsed * 0.8 + m.phase, elapsed * 1.1, 0);
+      this.dummy.rotation.set(elapsed * (0.8 + rainShimmer * 2.0) + m.phase, elapsed * 1.1, 0);
       this.dummy.scale.setScalar(pulse);
       this.dummy.updateMatrix();
       this.moteMesh.setMatrixAt(i, this.dummy.matrix);
     }
     this.moteMesh.instanceMatrix.needsUpdate = true;
+
+    // 5b. Sweep translucent white Wind Ribbons sideways across player view during windLeft / windRight
+    const isWindy = this.weatherKind === 'windLeft' || this.weatherKind === 'windRight';
+    const windStrengthAbs = Math.min(1.5, Math.abs(this.windStrength));
+    const ribbonTarget = isWindy ? Math.min(1, 0.38 + windStrengthAbs * 0.62) : 0;
+    this.windRibbonBlend += (ribbonTarget - this.windRibbonBlend) * (1 - Math.exp(-safeDt * 5.5));
+    if (this.windRibbonBlend < 0.004 && ribbonTarget === 0) {
+      this.windRibbonBlend = 0;
+      this.windRibbonMesh.visible = false;
+    } else {
+      this.windRibbonMesh.visible = true;
+      this.windRibbonMaterial.opacity = 0.44 * this.windRibbonBlend;
+      const windDir = this.weatherKind === 'windLeft' ? -1 : 1;
+      const sweepSpeed = (14 + windStrengthAbs * 14) * windDir;
+
+      for (let i = 0; i < this.windRibbons.length; i++) {
+        const r = this.windRibbons[i];
+        r.ox = wrapAround(r.ox + sweepSpeed * r.speedMul * safeDt, 0, 40);
+        const rx = playerPos.x + r.ox;
+        const ry = playerPos.y + r.oy + Math.sin(elapsed * 4.4 + r.phase) * 0.32;
+        const rz = playerPos.z + r.oz;
+
+        const lenScale = r.length * (0.65 + 0.55 * this.windRibbonBlend);
+        const tiltZ = Math.cos(elapsed * 4.4 + r.phase) * 0.08 * windDir;
+        this.dummy.position.set(rx, ry, rz);
+        this.dummy.rotation.set(0, 0, tiltZ);
+        this.dummy.scale.set(lenScale, r.thickness, r.thickness);
+        this.dummy.updateMatrix();
+        this.windRibbonMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.windRibbonMesh.instanceMatrix.needsUpdate = true;
+    }
 
     // 6. Step pooled particle systems
     this.updatePool(this.crumbPool, safeDt, elapsed);

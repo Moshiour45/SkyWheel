@@ -4,6 +4,8 @@ import type {
   MouseAnimState,
   PhysicsConfig,
   Quat,
+  TrickLandingEvent,
+  TrickType,
   Vec3,
   WheelPhysicsState,
 } from './types';
@@ -136,6 +138,28 @@ export class PhysicsWorld {
   private closeCallTiltCooldown = 0;
   private justClosedCallTilt = false;
 
+  private megaActive = false;
+  private externalWindX = 0;
+  private externalWindZ = 0;
+
+  private umbrellaRescuing = false;
+  private umbrellaStartPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private umbrellaTargetPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private umbrellaStartYaw = 0;
+  private umbrellaTargetYaw = 0;
+  private umbrellaElapsed = 0;
+  private umbrellaDuration = 1.35;
+
+  private airborneTime = 0;
+  private activeTrick: TrickType = 'none';
+  private trickProgress = 0;
+  private tricksInCurrentJump = 0;
+  private lastCompletedTrickType: TrickType = 'none';
+  private tricksLandedCount = 0;
+  private justLandedTrick: TrickLandingEvent | null = null;
+  private trickSpinBuffered = false;
+  private trickFlipBuffered = false;
+
   private lastState: WheelPhysicsState;
 
   private constructor(world: RAPIER.World, config: PhysicsConfig) {
@@ -224,6 +248,29 @@ export class PhysicsWorld {
     const colliderDesc = RAPIER.ColliderDesc.cuboid(halfExtents.x, halfExtents.y, halfExtents.z)
       .setFriction(friction)
       .setRestitution(0.04);
+    const collider = this.world.createCollider(colliderDesc, body);
+    return { body, collider };
+  }
+
+  addKinematicCylinder(
+    pos: Vec3,
+    halfHeight: number,
+    radius: number,
+    rot?: Quat,
+    friction = 0.72,
+  ): { body: RAPIER.RigidBody; collider: RAPIER.Collider } {
+    const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+      pos.x,
+      pos.y,
+      pos.z,
+    );
+    if (rot) {
+      bodyDesc.setRotation(rot);
+    }
+    const body = this.world.createRigidBody(bodyDesc);
+    const colliderDesc = RAPIER.ColliderDesc.cylinder(halfHeight, radius)
+      .setFriction(friction)
+      .setRestitution(0.06);
     const collider = this.world.createCollider(colliderDesc, body);
     return { body, collider };
   }
@@ -344,14 +391,74 @@ export class PhysicsWorld {
     this.fallY = fallY;
   }
 
+  setMegaMode(active: boolean): void {
+    this.megaActive = active;
+    this.lastState.megaActive = active;
+  }
+
+  setExternalWind(wx: number, wz: number): void {
+    this.externalWindX = wx;
+    this.externalWindZ = wz;
+  }
+
+  isUmbrellaRescuing(): boolean {
+    return this.umbrellaRescuing;
+  }
+
+  beginUmbrellaRescue(safePos: Vec3, safeYaw: number, durationSec = 1.35): void {
+    const curPos = this.wheelBody.translation();
+    this.umbrellaStartPos = { x: curPos.x, y: curPos.y, z: curPos.z };
+    this.umbrellaTargetPos = { x: safePos.x, y: safePos.y, z: safePos.z };
+    this.umbrellaStartYaw = this.headingYaw;
+    this.umbrellaTargetYaw = safeYaw;
+    this.umbrellaDuration = Math.max(0.25, durationSec);
+    this.umbrellaElapsed = 0;
+    this.umbrellaRescuing = true;
+
+    this.fellFromSky = false;
+    this.tippedOver = false;
+    this.isWipedOut = false;
+    this.wipeoutReason = null;
+    this.inStumbleRecovery = false;
+    this.stumbleElapsed = 0;
+    this.recoveryProgress = 0;
+    this.tipTimer = 0;
+
+    this.chargeTime = 0;
+    this.chargeRatio = 0;
+    this.jumpBufferTimer = 0;
+    this.targetLeanRad = 0;
+    this.steerSmoothed = 0;
+    this.prevYawVel = 0;
+    this.yawAccelEst = 0;
+    this.airborneTime = 0;
+    this.activeTrick = 'none';
+    this.trickProgress = 0;
+    this.tricksInCurrentJump = 0;
+    this.lastCompletedTrickType = 'none';
+    this.justLandedTrick = null;
+    this.closeCallTiltArmed = false;
+
+    this.wheelBody.resetForces(true);
+    this.wheelBody.resetTorques(true);
+    this.wheelBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.wheelBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.wheelBody.wakeUp();
+
+    this.lastState = this.buildState('umbrellaFloat');
+  }
+
   applyBoostPad(dirYaw: number, speedBoost = 5.5, slickDuration = 1.6): void {
-    if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky) return;
+    if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky || this.umbrellaRescuing) return;
     const linVel = this.wheelBody.linvel();
     const fwdX = -Math.sin(dirYaw);
     const fwdZ = -Math.cos(dirYaw);
     let vx = linVel.x + fwdX * speedBoost;
     let vz = linVel.z + fwdZ * speedBoost;
-    const maxBoostSpeed = Math.max(2, this.config.maxSpeed * 1.42);
+    const maxBoostSpeed = Math.max(
+      2,
+      this.config.maxSpeed * 1.42 * (this.megaActive ? 1.22 : 1.0),
+    );
     const horizSpeed = Math.hypot(vx, vz);
     if (horizSpeed > maxBoostSpeed) {
       const scale = maxBoostSpeed / horizSpeed;
@@ -365,7 +472,7 @@ export class PhysicsWorld {
   }
 
   applyBouncePad(impulse = 15.8): void {
-    if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky) return;
+    if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky || this.umbrellaRescuing) return;
     const linVel = this.wheelBody.linvel();
     const mass = this.wheelBody.mass();
 
@@ -403,7 +510,7 @@ export class PhysicsWorld {
   }
 
   beginStumbleRecovery(durationSec: number): void {
-    if (this.fellFromSky) return;
+    if (this.fellFromSky || this.umbrellaRescuing) return;
     this.inStumbleRecovery = true;
     this.tippedOver = true;
     this.isWipedOut = true;
@@ -415,6 +522,10 @@ export class PhysicsWorld {
     this.chargeRatio = 0;
     this.jumpBufferTimer = 0;
     this.targetLeanRad = 0;
+    this.activeTrick = 'none';
+    this.trickProgress = 0;
+    this.tricksInCurrentJump = 0;
+    this.lastCompletedTrickType = 'none';
     this.lastState = this.buildState('stumble');
   }
 
@@ -504,6 +615,14 @@ export class PhysicsWorld {
     this.butterSlickTimer = 0;
     this.closeCallTiltArmed = false;
     this.justClosedCallTilt = false;
+    this.umbrellaRescuing = false;
+    this.umbrellaElapsed = 0;
+    this.airborneTime = 0;
+    this.activeTrick = 'none';
+    this.trickProgress = 0;
+    this.tricksInCurrentJump = 0;
+    this.lastCompletedTrickType = 'none';
+    this.justLandedTrick = null;
 
     this.world.propagateModifiedBodyPositionsToColliders();
     this.world.updateSceneQueries();
@@ -558,6 +677,21 @@ export class PhysicsWorld {
     this.closeCallTiltCooldown = 0;
     this.justClosedCallTilt = false;
 
+    this.megaActive = false;
+    this.externalWindX = 0;
+    this.externalWindZ = 0;
+    this.umbrellaRescuing = false;
+    this.umbrellaElapsed = 0;
+    this.airborneTime = 0;
+    this.activeTrick = 'none';
+    this.trickProgress = 0;
+    this.tricksInCurrentJump = 0;
+    this.lastCompletedTrickType = 'none';
+    this.tricksLandedCount = 0;
+    this.justLandedTrick = null;
+    this.trickSpinBuffered = false;
+    this.trickFlipBuffered = false;
+
     this.world.propagateModifiedBodyPositionsToColliders();
     this.world.updateSceneQueries();
     this.lastState = this.buildState('idle');
@@ -575,9 +709,14 @@ export class PhysicsWorld {
 
     this.justHopped = false;
     this.justClosedCallTilt = false;
+    this.justLandedTrick = null;
     this.landingImpact = 0;
 
-    const canControl = !this.isWipedOut && !this.inStumbleRecovery && !this.fellFromSky;
+    this.trickSpinBuffered = Boolean(input.trickSpinPressed);
+    this.trickFlipBuffered = Boolean(input.trickFlipPressed);
+
+    const canControl =
+      !this.isWipedOut && !this.inStumbleRecovery && !this.fellFromSky && !this.umbrellaRescuing;
 
     // Handle jump release edge once per frame before substeps
     if (input.jumpJustReleased && canControl) {
@@ -612,6 +751,9 @@ export class PhysicsWorld {
       quaternion: { ...this.lastState.quaternion },
       linearVelocity: { ...this.lastState.linearVelocity },
       angularVelocity: { ...this.lastState.angularVelocity },
+      justLandedTrick: this.lastState.justLandedTrick
+        ? { ...this.lastState.justLandedTrick }
+        : null,
     };
   }
 
@@ -621,6 +763,65 @@ export class PhysicsWorld {
     moveInput: number,
     steerInput: number,
   ): void {
+    // Cocktail Umbrella Rescue: smooth buoyant arc lift back to safe deck
+    if (this.umbrellaRescuing) {
+      this.umbrellaElapsed = Math.min(this.umbrellaDuration, this.umbrellaElapsed + dt);
+      const t = clamp(this.umbrellaElapsed / this.umbrellaDuration, 0, 1);
+      const s = t * t * (3 - 2 * t);
+      const arcLift = Math.sin(Math.PI * t) * 2.6;
+      const nx = lerp(this.umbrellaStartPos.x, this.umbrellaTargetPos.x, s);
+      const ny = lerp(this.umbrellaStartPos.y, this.umbrellaTargetPos.y, s) + arcLift;
+      const nz = lerp(this.umbrellaStartPos.z, this.umbrellaTargetPos.z, s);
+      const yawDelta = wrapAngle(this.umbrellaTargetYaw - this.umbrellaStartYaw);
+      const nyaw = this.umbrellaStartYaw + yawDelta * s;
+      const q = quatFromAxisAngle(0, 1, 0, nyaw);
+
+      this.wheelBody.resetForces(false);
+      this.wheelBody.resetTorques(false);
+      this.wheelBody.setTranslation({ x: nx, y: ny, z: nz }, true);
+      this.wheelBody.setRotation(q, true);
+      this.wheelBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      this.wheelBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+      this.world.step();
+
+      // Re-pin after world step so gravity never drags the wheel off the buoyant arc
+      this.wheelBody.resetForces(false);
+      this.wheelBody.resetTorques(false);
+      this.wheelBody.setTranslation({ x: nx, y: ny, z: nz }, true);
+      this.wheelBody.setRotation(q, true);
+      this.wheelBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      this.wheelBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+      this.headingYaw = nyaw;
+      this.targetLeanRad = 0;
+      this.steerSmoothed = 0;
+      this.prevYawVel = 0;
+      this.yawAccelEst = 0;
+      this.prevGrounded = this.grounded;
+      this.grounded = false;
+      this.airborneTime = 0;
+
+      if (t >= 1) {
+        this.umbrellaRescuing = false;
+        this.headingYaw = this.umbrellaTargetYaw;
+        const qFinal = quatFromAxisAngle(0, 1, 0, this.umbrellaTargetYaw);
+        this.wheelBody.setTranslation(this.umbrellaTargetPos, true);
+        this.wheelBody.setRotation(qFinal, true);
+        this.wheelBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        this.wheelBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        this.wheelBody.wakeUp();
+        this.recoveryGraceTimer = 0.85;
+        this.tipTimer = 0;
+        this.tippedOver = false;
+        this.fellFromSky = false;
+        this.isWipedOut = false;
+        this.wipeoutReason = null;
+        this.world.propagateModifiedBodyPositionsToColliders();
+        this.world.updateSceneQueries();
+      }
+      return;
+    }
     const pos = this.wheelBody.translation();
     const rot = this.wheelBody.rotation();
     const linVel = this.wheelBody.linvel();
@@ -673,7 +874,7 @@ export class PhysicsWorld {
       this.closeCallTiltCooldown = Math.max(0, this.closeCallTiltCooldown - dt);
     }
 
-    const groundHit = this.postHopGrace <= 0 && this.checkGround(pos, axleHoriz);
+    const groundHit = this.postHopGrace <= 0 && this.checkGround(pos, axleHoriz, forwardHoriz);
     this.prevGrounded = this.grounded;
     this.grounded = groundHit;
 
@@ -682,12 +883,81 @@ export class PhysicsWorld {
       if (impact > 0.65 && impact > this.landingImpact) {
         this.landingImpact = impact;
       }
+
+      // Mid-air trick landing resolution
+      if (this.tricksInCurrentJump > 0 || (this.activeTrick !== 'none' && this.trickProgress >= 0.80)) {
+        const partialDone = this.activeTrick !== 'none' && this.trickProgress >= 0.80;
+        const count = this.tricksInCurrentJump + (partialDone ? 1 : 0);
+        const type: TrickType = partialDone
+          ? this.activeTrick
+          : this.lastCompletedTrickType !== 'none'
+            ? this.lastCompletedTrickType
+            : 'spin360';
+        this.tricksLandedCount += count;
+        this.justLandedTrick = { count, clean: true, type };
+      } else if (this.activeTrick !== 'none' && this.trickProgress > 0.15) {
+        this.justLandedTrick = { count: 0, clean: false, type: this.activeTrick };
+        const wobbleSign =
+          rollAngleRad !== 0
+            ? rollAngleRad > 0
+              ? 1
+              : -1
+            : this.tricksLandedCount % 2 === 0
+              ? 1
+              : -1;
+        const wobbleImpulse = wobbleSign * 4.8;
+        this.wheelBody.applyTorqueImpulse(
+          {
+            x: forwardHoriz.x * wobbleImpulse,
+            y: 0,
+            z: forwardHoriz.z * wobbleImpulse,
+          },
+          true,
+        );
+      }
+
+      this.activeTrick = 'none';
+      this.trickProgress = 0;
+      this.tricksInCurrentJump = 0;
+      this.lastCompletedTrickType = 'none';
     }
 
     if (this.grounded) {
       this.coyoteTimer = COYOTE_TIME;
+      this.airborneTime = 0;
     } else {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+      this.airborneTime += dt;
+    }
+
+    // Mid-air trick initiation & chaining progression
+    if (!this.grounded && !this.isWipedOut && !this.inStumbleRecovery && !this.fellFromSky && !this.umbrellaRescuing) {
+      if (this.airborneTime >= 0.14 && this.activeTrick === 'none') {
+        if (this.trickSpinBuffered) {
+          this.activeTrick = 'spin360';
+          this.trickProgress = 0;
+          this.trickSpinBuffered = false;
+        } else if (this.trickFlipBuffered) {
+          this.activeTrick = 'backflip';
+          this.trickProgress = 0;
+          this.trickFlipBuffered = false;
+        }
+      }
+
+      if (this.activeTrick !== 'none') {
+        this.trickProgress += dt / 0.5;
+        if (this.trickProgress >= 1.0) {
+          this.tricksInCurrentJump += 1;
+          this.lastCompletedTrickType = this.activeTrick;
+          this.activeTrick = 'none';
+          this.trickProgress = 0;
+        }
+      }
+    } else if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky) {
+      this.activeTrick = 'none';
+      this.trickProgress = 0;
+      this.tricksInCurrentJump = 0;
+      this.lastCompletedTrickType = 'none';
     }
 
     if (this.jumpBufferTimer > 0) {
@@ -817,6 +1087,7 @@ export class PhysicsWorld {
       const dampingScale = this.grounded ? 1.0 : 0.65;
       const chargeStiffBonus = this.chargeRatio > 0.02 && this.grounded ? 1.2 : 1.0;
       const graceBoost = this.recoveryGraceTimer > 0 ? 1.65 : 1.0;
+      const megaStiffBoost = this.megaActive ? 1.45 : 1.0;
       const gyroDampBoost = 1 + this.config.gyroStability * speedNorm;
 
       // Preserve genuine tipping on harsh sideways hits or extreme unbalanced edges past ~78% of tipAngleDeg
@@ -865,6 +1136,7 @@ export class PhysicsWorld {
             stiffnessScale *
             chargeStiffBonus *
             graceBoost *
+            megaStiffBoost *
             extremeTiltFalloff *
             straightenStiffBoost *
             leanError +
@@ -911,12 +1183,13 @@ export class PhysicsWorld {
         tz += wheelUp.z * airYawTorqueMag;
 
         const airAccel = this.config.airControl * mass;
+        const airMaxSpeed = this.config.maxSpeed * (this.megaActive ? 1.22 : 1.0);
         if (airAccel > 0) {
           if (Math.abs(moveInput) > 0.01) {
             const allowForward =
               moveInput > 0
-                ? forwardSpeed < this.config.maxSpeed
-                : forwardSpeed > -this.config.maxSpeed * 0.65;
+                ? forwardSpeed < airMaxSpeed
+                : forwardSpeed > -airMaxSpeed * 0.65;
             if (allowForward) {
               fx += forwardHoriz.x * moveInput * airAccel;
               fz += forwardHoriz.z * moveInput * airAccel;
@@ -932,7 +1205,10 @@ export class PhysicsWorld {
       // 3. Forward drive, reverse/brake, speed limit & non-holonomic momentum-preserving carving
       if (canJumpGround) {
         const slickActive = this.butterSlickTimer > 0;
-        const maxSpd = Math.max(2, this.config.maxSpeed * (slickActive ? 1.38 : 1.0));
+        const maxSpd = Math.max(
+          2,
+          this.config.maxSpeed * (slickActive ? 1.38 : 1.0) * (this.megaActive ? 1.22 : 1.0),
+        );
         const effectiveCarveGrip = slickActive
           ? this.config.carveGrip * 0.55
           : this.config.carveGrip;
@@ -1055,6 +1331,12 @@ export class PhysicsWorld {
             fz -= axleHoriz.z * lateralVel * mass * latDamp;
           }
         }
+      }
+
+      // External weather crosswind force (grounded & airborne during active play)
+      if (this.externalWindX !== 0 || this.externalWindZ !== 0) {
+        fx += this.externalWindX;
+        fz += this.externalWindZ;
       }
 
       this.wheelBody.addForce({ x: fx, y: fy, z: fz }, true);
@@ -1211,7 +1493,7 @@ export class PhysicsWorld {
     }
   }
 
-  private checkGround(pos: Vec3, axleHoriz: Vec3): boolean {
+  private checkGround(pos: Vec3, axleHoriz: Vec3, forwardHoriz: Vec3): boolean {
     const maxToi = WHEEL_RADIUS + 0.18;
     const dir = { x: 0, y: -1, z: 0 };
 
@@ -1230,7 +1512,7 @@ export class PhysicsWorld {
       return true;
     }
 
-    // Secondary edge-of-tread rays so narrow plank edges feel forgiving
+    // Secondary lateral edge-of-tread rays so narrow plank edges feel forgiving
     const edgeOffset = WHEEL_HALF_WIDTH * 0.65;
     for (const sign of [-1, 1]) {
       const sideRay = new RAPIER.Ray(
@@ -1255,15 +1537,67 @@ export class PhysicsWorld {
       }
     }
 
-    return false;
+    // Fore/aft rim rays so wheels bridging a narrow seam or lip stay grounded and can always hop/roll out
+    const rimOffset = WHEEL_RADIUS * 0.68;
+    for (const sign of [-1, 1]) {
+      const rimRay = new RAPIER.Ray(
+        {
+          x: pos.x + forwardHoriz.x * rimOffset * sign,
+          y: pos.y,
+          z: pos.z + forwardHoriz.z * rimOffset * sign,
+        },
+        dir,
+      );
+      const rimHit = this.world.castRay(
+        rimRay,
+        maxToi,
+        true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        this.wheelCollider,
+        this.wheelBody,
+      );
+      if (rimHit !== null) {
+        return true;
+      }
+    }
+
+    // Final Rapier contact-manifold fallback: if any solid collider is physically supporting the wheel
+    // upward (e.g., wheel pinched between two angled deck edges or resting on a rolling drum),
+    // treat it as grounded so the player can never get soft-locked without Jump/Drive!
+    let contactSupported = false;
+    this.world.contactPairsWith(this.wheelCollider, (otherCollider) => {
+      if (contactSupported || otherCollider.isSensor()) return;
+      this.world.contactPair(this.wheelCollider, otherCollider, (manifold, flipped) => {
+        if (contactSupported || manifold.numContacts() <= 0) return;
+        const n = manifold.normal();
+        // Normal points from collider1 -> collider2; upward support on wheelCollider is flipped ? +n.y : -n.y
+        const supportUp = flipped ? n.y : -n.y;
+        if (supportUp > 0.22) {
+          for (let i = 0; i < manifold.numContacts(); i++) {
+            if (manifold.contactDist(i) <= 0.08) {
+              contactSupported = true;
+              break;
+            }
+          }
+        }
+      });
+    });
+
+    return contactSupported;
   }
 
   private computeAnimState(moveInput: number, steerInput: number): MouseAnimState {
+    if (this.umbrellaRescuing) return 'umbrellaFloat';
     if (this.fellFromSky) return 'wipeout';
     if (this.inStumbleRecovery || this.tippedOver) {
       return this.recoveryProgress >= 0.55 ? 'recovering' : 'stumble';
     }
-    if (!this.grounded) return 'airborne';
+    if (!this.grounded) {
+      if (this.activeTrick === 'spin360') return 'trickSpin';
+      if (this.activeTrick === 'backflip') return 'trickFlip';
+      return 'airborne';
+    }
     if (this.chargeRatio > 0.02) return 'chargeCrouch';
     if (Math.abs(this.mouseFacing - this.targetFacing) > 0.08) return 'turnAround';
 
@@ -1324,6 +1658,11 @@ export class PhysicsWorld {
       wipeoutReason: this.wipeoutReason,
       butterSlickTimer: this.butterSlickTimer,
       justClosedCallTilt: this.justClosedCallTilt,
+      activeTrick: this.activeTrick,
+      trickProgress: this.trickProgress,
+      tricksLandedCount: this.tricksLandedCount,
+      justLandedTrick: this.justLandedTrick ? { ...this.justLandedTrick } : null,
+      megaActive: this.megaActive,
     };
   }
 }

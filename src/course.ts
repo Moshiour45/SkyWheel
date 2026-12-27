@@ -4,9 +4,12 @@ import type {
   EndlessCourseController,
   EndlessCourseUpdateResult,
   GameTextures,
+  LandmarkKind,
+  PowerUpKind,
   Vec3,
 } from './types';
 import {
+  attachRainWedgeToChunk,
   buildCourseChunk,
   chooseNextArchetype,
   CourseAssetPool,
@@ -34,9 +37,25 @@ const BOOST_PAD_COOLDOWN = 1.5;
 const BOUNCE_PAD_COOLDOWN = 0.5;
 const EDGE_DANGER_MAX_HALF_WIDTH = 2.105; // width <= 4.2m
 const EDGE_DANGER_MARGIN = 0.38;
+const POWERUP_PICKUP_RADIUS_SQ = 1.65 * 1.65;
+const HOOP_CLEAR_RADIUS_SQ = 2.1 * 2.1;
+const BARREL_DODGE_RADIUS_SQ = 3.2 * 3.2;
+const LANDMARK_INTERVAL_M = 500;
+const LANDMARK_CYCLE: readonly ChunkArchetype[] = [
+  'LandmarkCircus',
+  'LandmarkButterHighway',
+  'LandmarkKitchen',
+];
+const POWERUP_KINDS: readonly PowerUpKind[] = ['umbrella', 'magnet', 'mega'];
 
 const scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const scratchQuat = new THREE.Quaternion();
+const scratchQuat2 = new THREE.Quaternion();
+const scratchQuatCylZ = new THREE.Quaternion().setFromAxisAngle(
+  new THREE.Vector3(0, 0, 1),
+  Math.PI * 0.5,
+);
+const scratchAxisX = new THREE.Vector3(1, 0, 0);
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -206,6 +225,13 @@ export function createEndlessCourse(
   let pinIdCounter = 0;
   let boostPadIdCounter = 0;
   let bouncePadIdCounter = 0;
+  let powerUpIdCounter = 0;
+  let hoopIdCounter = 0;
+  let barrelIdCounter = 0;
+  let nextLandmarkDistance = LANDMARK_INTERVAL_M;
+  let landmarkCycleIndex = 0;
+  let nextPowerUpSegment = 4;
+  let lastPowerUpKind: PowerUpKind | null = null;
   let forwardProgressMeters = 0;
   let disposed = false;
 
@@ -215,11 +241,30 @@ export function createEndlessCourse(
     nextPinId: () => ++pinIdCounter,
     nextBoostPadId: () => ++boostPadIdCounter,
     nextBouncePadId: () => ++bouncePadIdCounter,
+    nextPowerUpId: () => ++powerUpIdCounter,
+    nextHoopId: () => ++hoopIdCounter,
+    nextBarrelId: () => ++barrelIdCounter,
   };
 
   function spawnNextChunk(): CourseChunk {
     const segIdx = highestSegment + 1;
-    const archetype = chooseNextArchetype(segIdx, prevArchetype, rng);
+    let archetype: ChunkArchetype;
+    if (segIdx >= 5 && nextCursor.distance >= nextLandmarkDistance) {
+      archetype = LANDMARK_CYCLE[landmarkCycleIndex % LANDMARK_CYCLE.length];
+      landmarkCycleIndex += 1;
+      nextLandmarkDistance += LANDMARK_INTERVAL_M;
+    } else {
+      archetype = chooseNextArchetype(segIdx, prevArchetype, rng);
+    }
+
+    let spawnPowerUpKind: PowerUpKind | null = null;
+    if (segIdx >= nextPowerUpSegment) {
+      const candidates = POWERUP_KINDS.filter((k) => k !== lastPowerUpKind);
+      spawnPowerUpKind = candidates[Math.floor(rng() * candidates.length)];
+      lastPowerUpKind = spawnPowerUpKind;
+      nextPowerUpSegment = segIdx + 4 + Math.floor(rng() * 2); // deterministic every 4-5 chunks
+    }
+
     const chunk = buildCourseChunk({
       segmentIndex: segIdx,
       archetype,
@@ -228,6 +273,7 @@ export function createEndlessCourse(
       physics,
       rng,
       allocators,
+      spawnPowerUpKind,
     });
 
     chunks.push(chunk);
@@ -269,6 +315,13 @@ export function createEndlessCourse(
     pinIdCounter = 0;
     boostPadIdCounter = 0;
     bouncePadIdCounter = 0;
+    powerUpIdCounter = 0;
+    hoopIdCounter = 0;
+    barrelIdCounter = 0;
+    nextLandmarkDistance = LANDMARK_INTERVAL_M;
+    landmarkCycleIndex = 0;
+    nextPowerUpSegment = 3 + Math.floor(rng() * 2);
+    lastPowerUpKind = null;
     forwardProgressMeters = 0;
 
     // Build Start Plaza (Segment 0) + 6 chunks ahead
@@ -333,7 +386,22 @@ export function createEndlessCourse(
 
       if (!w.root.visible) continue;
 
-      w.root.position.y = w.baseY + Math.sin(elapsed * 2.6 + w.phase) * 0.18;
+      if (w.falling && w.targetY !== undefined) {
+        w.position.y = Math.max(w.targetY, w.position.y - (w.fallSpeed ?? 7.2) * safeDt);
+        w.baseY = w.position.y;
+        if (w.position.y <= w.targetY + 0.01) {
+          w.falling = false;
+          w.baseY = w.targetY;
+          w.position.y = w.targetY;
+        }
+        w.root.position.set(w.position.x, w.position.y, w.position.z);
+      } else {
+        w.root.position.set(
+          w.position.x,
+          w.baseY + Math.sin(elapsed * 2.6 + w.phase) * 0.18,
+          w.position.z,
+        );
+      }
       w.root.rotation.y = elapsed * 1.85 + w.phase;
       w.ring.scale.setScalar(0.92 + Math.sin(elapsed * 3.8 + w.phase) * 0.1);
     }
@@ -459,6 +527,106 @@ export function createEndlessCourse(
         w: scratchQuat.w,
       });
     }
+
+    // 11. Update Rolling Barrel / Rolling-Pin kinematic hazards
+    const barrels = chunk.barrels;
+    for (let i = 0; i < barrels.length; i++) {
+      const br = barrels[i];
+      const path = br.path;
+      if (path.length < 2) continue;
+      const cycleT = (((elapsed * br.speed + br.phase) % 1) + 1) % 1;
+      const segFloat = cycleT * (path.length - 1);
+      const idx = Math.min(path.length - 2, Math.floor(segFloat));
+      const frac = segFloat - idx;
+      const a = path[idx];
+      const bPt = path[idx + 1];
+
+      const px = lerp(a.x, bPt.x, frac);
+      const py = lerp(a.y, bPt.y, frac) + br.radius;
+      const pz = lerp(a.z, bPt.z, frac);
+      const yaw = lerp(a.yaw, bPt.yaw, frac);
+      const roll = lerp(a.roll, bPt.roll, frac);
+      const spinAngle = (cycleT * br.totalLength) / Math.max(0.1, br.radius);
+
+      scratchEuler.set(0, yaw, roll, 'YXZ');
+      scratchQuat.setFromEuler(scratchEuler);
+      scratchQuat2.setFromAxisAngle(scratchAxisX, spinAngle);
+      scratchQuat.multiply(scratchQuat2);
+
+      br.mesh.position.set(px, py, pz);
+      br.mesh.quaternion.copy(scratchQuat);
+
+      br.body.setNextKinematicTranslation({ x: px, y: py, z: pz });
+      scratchQuat.multiply(scratchQuatCylZ);
+      br.body.setNextKinematicRotation({
+        x: scratchQuat.x,
+        y: scratchQuat.y,
+        z: scratchQuat.z,
+        w: scratchQuat.w,
+      });
+
+      br.currentPos.x = px;
+      br.currentPos.y = py;
+      br.currentPos.z = pz;
+      br.currentYaw = yaw;
+    }
+
+    // 12. Update Spinning Rolling Logs
+    const rollingLogs = chunk.rollingLogs;
+    for (let i = 0; i < rollingLogs.length; i++) {
+      const lg = rollingLogs[i];
+      const spinAngle = elapsed * lg.spinSpeed + lg.phase;
+      scratchEuler.set(0, lg.yaw, 0, 'YXZ');
+      scratchQuat.setFromEuler(scratchEuler);
+      scratchQuat2.setFromAxisAngle(scratchAxisX, spinAngle);
+      scratchQuat.multiply(scratchQuat2);
+
+      lg.mesh.quaternion.copy(scratchQuat);
+      scratchQuat.multiply(scratchQuatCylZ);
+      lg.body.setNextKinematicRotation({
+        x: scratchQuat.x,
+        y: scratchQuat.y,
+        z: scratchQuat.z,
+        w: scratchQuat.w,
+      });
+    }
+
+    // 13. Animate Glowing Golden Circus Hoops
+    const hoops = chunk.hoops;
+    for (let i = 0; i < hoops.length; i++) {
+      const hp = hoops[i];
+      if (hp.clearAnim > 0) {
+        hp.clearAnim = Math.max(0, hp.clearAnim - safeDt * 1.8);
+        const pulse = 1 + Math.sin((1 - hp.clearAnim) * Math.PI) * 0.22;
+        hp.root.scale.setScalar(pulse);
+      }
+      hp.haloMesh.scale.setScalar(0.95 + Math.sin(elapsed * 4.2 + hp.phase) * 0.06);
+    }
+
+    // 14. Animate Rare Power-Up Pickups
+    const powerUps = chunk.powerUps;
+    for (let i = 0; i < powerUps.length; i++) {
+      const pu = powerUps[i];
+      if (pu.popping) {
+        pu.popProgress += safeDt * 4.4;
+        if (pu.popProgress >= 1) {
+          pu.popping = false;
+          pu.root.visible = false;
+        } else {
+          const p = pu.popProgress;
+          const popScale =
+            p < 0.35 ? 1 + (p / 0.35) * 0.65 : Math.max(0.001, 1.65 * (1 - (p - 0.35) / 0.65));
+          pu.root.scale.setScalar(popScale);
+          pu.root.position.y = pu.baseY + p * 1.1;
+          pu.root.rotation.y += safeDt * 14.0;
+        }
+        continue;
+      }
+      if (!pu.root.visible) continue;
+      pu.root.position.y = pu.baseY + Math.sin(elapsed * 2.9 + pu.phase) * 0.22;
+      pu.root.rotation.y = elapsed * 2.1 + pu.phase;
+      pu.auraRing.scale.setScalar(0.92 + Math.sin(elapsed * 4.2 + pu.phase) * 0.12);
+    }
   }
 
   function update(
@@ -476,6 +644,11 @@ export function createEndlessCourse(
     const newStrikes: { id: number; worldPos: Vec3 }[] = [];
     const boostPadHits: { id: number; worldPos: Vec3; dirYaw: number }[] = [];
     const bouncePadHits: { id: number; worldPos: Vec3; impulse: number }[] = [];
+    const newPowerUps: { id: number; kind: PowerUpKind; worldPos: Vec3 }[] = [];
+    const newHoops: { id: number; worldPos: Vec3 }[] = [];
+    const barrelDodges: { id: number; worldPos: Vec3 }[] = [];
+    let enteredLandmark: { kind: LandmarkKind; name: string; worldPos: Vec3 } | null = null;
+    let onBankedTrack = false;
     let nearEdgeDanger = false;
 
     if (disposed || chunks.length === 0) {
@@ -494,6 +667,11 @@ export function createEndlessCourse(
         safeRecoveryPos: { ...startSpawnPos },
         safeRecoveryYaw: startSpawnYaw,
         forwardProgressMeters,
+        newPowerUps,
+        newHoops,
+        barrelDodges,
+        enteredLandmark,
+        onBankedTrack,
       };
     }
 
@@ -535,17 +713,21 @@ export function createEndlessCourse(
           const localX = dx * rightX + dz * rightZ;
           const localAlong = dx * fwdX + dz * fwdZ;
 
-          if (
-            !z.visited &&
-            Math.abs(localX) <= z.halfWidth + 0.35 &&
-            Math.abs(localAlong) <= z.halfLength + 0.35
-          ) {
-            z.visited = true;
-            newSteps.push({
-              id: z.id,
-              worldPos: { x: playerPos.x, y: playerPos.y + 0.55, z: playerPos.z },
-              isGapLanding: z.isGapLanding,
-            });
+          const insideZone =
+            Math.abs(localX) <= z.halfWidth + 0.35 && Math.abs(localAlong) <= z.halfLength + 0.35;
+
+          if (insideZone) {
+            if (z.isBankedTrack) {
+              onBankedTrack = true;
+            }
+            if (!z.visited) {
+              z.visited = true;
+              newSteps.push({
+                id: z.id,
+                worldPos: { x: playerPos.x, y: playerPos.y + 0.55, z: playerPos.z },
+                isGapLanding: z.isGapLanding,
+              });
+            }
           }
 
           // Edge-Rider Close-Call signal: narrow deck/bridge (width <= 4.2m) & within 0.38m of edge
@@ -713,6 +895,79 @@ export function createEndlessCourse(
           });
         }
       }
+
+      // 3g. Landmark set-piece entry banner (emitted once per landmark chunk)
+      const lm = chunk.landmark;
+      if (lm && !lm.entered && chunk.segmentIndex === activeChunk.segmentIndex) {
+        lm.entered = true;
+        enteredLandmark = {
+          kind: lm.kind,
+          name: lm.name,
+          worldPos: { x: playerPos.x, y: playerPos.y + 1.4, z: playerPos.z },
+        };
+      }
+
+      // 3h. Rare Power-Up Pickup detection (within 1.65m)
+      const powerUps = chunk.powerUps;
+      for (let i = 0; i < powerUps.length; i++) {
+        const pu = powerUps[i];
+        if (pu.collected) continue;
+        const pdx = playerPos.x - pu.position.x;
+        const pdy = playerPos.y - pu.position.y;
+        const pdz = playerPos.z - pu.position.z;
+        if (pdx * pdx + pdy * pdy + pdz * pdz <= POWERUP_PICKUP_RADIUS_SQ) {
+          pu.collected = true;
+          pu.popping = true;
+          pu.popProgress = 0;
+          newPowerUps.push({
+            id: pu.id,
+            kind: pu.kind,
+            worldPos: { ...pu.position },
+          });
+        }
+      }
+
+      // 3i. Glowing Golden Circus Hoop detection (within 2.1m of hoop center)
+      const hoops = chunk.hoops;
+      for (let i = 0; i < hoops.length; i++) {
+        const hp = hoops[i];
+        if (hp.cleared) continue;
+        const hdx = playerPos.x - hp.center.x;
+        const hdy = playerPos.y - hp.center.y;
+        const hdz = playerPos.z - hp.center.z;
+        if (hdx * hdx + hdy * hdy + hdz * hdz <= HOOP_CLEAR_RADIUS_SQ) {
+          hp.cleared = true;
+          hp.clearAnim = 1.0;
+          hp.ringMesh.material = pool.hoopClearedMat;
+          newHoops.push({
+            id: hp.id,
+            worldPos: { ...hp.center },
+          });
+        }
+      }
+
+      // 3j. Rolling Barrel / Rolling-Pin Dodge detection (emitted once when passing/hopping within 3.2m)
+      const barrels = chunk.barrels;
+      for (let i = 0; i < barrels.length; i++) {
+        const br = barrels[i];
+        if (br.dodged) continue;
+        const bdx = playerPos.x - br.currentPos.x;
+        const bdy = playerPos.y - br.currentPos.y;
+        const bdz = playerPos.z - br.currentPos.z;
+        const distSq = bdx * bdx + bdy * bdy + bdz * bdz;
+        if (distSq <= BARREL_DODGE_RADIUS_SQ) {
+          const fwdX = -Math.sin(br.currentYaw);
+          const fwdZ = -Math.cos(br.currentYaw);
+          const alongPast = bdx * fwdX + bdz * fwdZ;
+          if (alongPast >= -0.15 || bdy >= 0.65) {
+            br.dodged = true;
+            barrelDodges.push({
+              id: br.id,
+              worldPos: { x: playerPos.x, y: playerPos.y + 0.85, z: playerPos.z },
+            });
+          }
+        }
+      }
     }
 
     const fallY = activeChunk.minDeckY - FALL_Y_OFFSET;
@@ -732,6 +987,11 @@ export function createEndlessCourse(
       safeRecoveryPos: recovery.pos,
       safeRecoveryYaw: recovery.yaw,
       forwardProgressMeters,
+      newPowerUps,
+      newHoops,
+      barrelDodges,
+      enteredLandmark,
+      onBankedTrack,
     };
   }
 
@@ -789,6 +1049,89 @@ export function createEndlessCourse(
     };
   }
 
+  function pullWedgesToward(target: Vec3, radius: number, dt: number): void {
+    if (disposed || radius <= 0 || dt <= 0) return;
+    const safeDt = Math.min(dt, 0.1);
+    const rSq = radius * radius;
+
+    for (let c = 0; c < chunks.length; c++) {
+      const wedges = chunks[c].wedges;
+      for (let i = 0; i < wedges.length; i++) {
+        const w = wedges[i];
+        if (w.collected) continue;
+        const dx = target.x - w.position.x;
+        const dy = target.y - w.position.y;
+        const dz = target.z - w.position.z;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq < rSq && distSq > 1e-6) {
+          const dist = Math.sqrt(distSq);
+          const pullSpeed = lerp(12, 28, 1 - dist / radius);
+          const step = Math.min(dist, pullSpeed * safeDt);
+          const inv = step / dist;
+          w.position.x += dx * inv;
+          w.position.y += dy * inv;
+          w.position.z += dz * inv;
+          w.baseY = w.position.y;
+          w.falling = false;
+          w.root.position.set(w.position.x, w.position.y, w.position.z);
+        }
+      }
+    }
+  }
+
+  function spawnCheeseRainWedges(playerPos: Vec3, count = 12): void {
+    if (disposed || chunks.length === 0 || count <= 0) return;
+    const { activeChunk, spineDist } = locatePlayerOnCourse(chunks, playerPos);
+
+    const aheadCandidates: { chunk: CourseChunk; zone: CourseChunk['stepZones'][number] }[] = [];
+    const fallbackCandidates: { chunk: CourseChunk; zone: CourseChunk['stepZones'][number] }[] = [];
+
+    for (let c = 0; c < chunks.length; c++) {
+      const chunk = chunks[c];
+      if (
+        chunk.segmentIndex < activeChunk.segmentIndex ||
+        chunk.segmentIndex > activeChunk.segmentIndex + 2
+      ) {
+        continue;
+      }
+      for (let i = 0; i < chunk.stepZones.length; i++) {
+        const zone = chunk.stepZones[i];
+        if (zone.halfWidth < 1.1) continue;
+        fallbackCandidates.push({ chunk, zone });
+        if (zone.endDist >= spineDist + 3.0) {
+          aheadCandidates.push({ chunk, zone });
+        }
+      }
+    }
+
+    const targets = aheadCandidates.length > 0 ? aheadCandidates : fallbackCandidates;
+    if (targets.length === 0) return;
+
+    for (let i = 0; i < count; i++) {
+      const { chunk, zone } = targets[i % targets.length];
+      // Golden-ratio quasi-random placement so course RNG stream stays 100% deterministic
+      const uAlong = (i * 0.6180339887) % 1;
+      const uLat = (i * 0.3819660113 + 0.25) % 1;
+      const along = (uAlong - 0.5) * Math.max(0.4, zone.halfLength * 1.45);
+      const maxLat = Math.max(0, zone.halfWidth - 0.85);
+      const lat = (uLat * 2 - 1) * maxLat;
+
+      const fwdX = -Math.sin(zone.yaw);
+      const fwdZ = -Math.cos(zone.yaw);
+      const rightX = Math.cos(zone.yaw);
+      const rightZ = -Math.sin(zone.yaw);
+      const alongFrac = clamp((along + zone.halfLength) / Math.max(0.01, zone.halfLength * 2), 0, 1);
+      const surfaceY = lerp(zone.startTopY, zone.endTopY, alongFrac);
+
+      const landingPos: Vec3 = {
+        x: zone.centerX + fwdX * along + rightX * lat,
+        y: surfaceY + 1.15,
+        z: zone.centerZ + fwdZ * along + rightZ * lat,
+      };
+      attachRainWedgeToChunk(chunk, pool, allocators.nextWedgeId(), landingPos, 8.5 + i * 0.72);
+    }
+  }
+
   function dispose(): void {
     if (disposed) return;
     disposed = true;
@@ -805,6 +1148,8 @@ export function createEndlessCourse(
     reset,
     teleportToSegment,
     getStats,
+    pullWedgesToward,
+    spawnCheeseRainWedges,
     dispose,
   };
 }

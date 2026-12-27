@@ -170,6 +170,11 @@ function easeOutQuad(t: number): number {
   return 1 - (1 - c) * (1 - c);
 }
 
+function easeInOutCubic(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+}
+
 /**
  * Creates a rounded-bevel cylindrical tread using LatheGeometry with arc-length
  * parameterized V coordinates so the brown SKYWHEEL rim band maps cleanly across
@@ -324,9 +329,32 @@ export class MouseWheelCharacter {
 
   // Wheel hierarchy
   private readonly chassisGroup: THREE.Group;
+  private readonly trickGroup: THREE.Group;
   private readonly wheelSquashGroup: THREE.Group;
   private readonly wheelSpinGroup: THREE.Group;
   private readonly riderAnchor: THREE.Group;
+
+  // Power-up visuals
+  private readonly umbrellaGroup: THREE.Group;
+  private readonly umbrellaCanopyGroup: THREE.Group;
+  private readonly magnetGroup: THREE.Group;
+  private readonly magnetOuterRing: THREE.Mesh;
+  private readonly magnetInnerRing: THREE.Mesh;
+  private readonly magnetOuterMat: THREE.MeshBasicMaterial;
+  private readonly magnetInnerMat: THREE.MeshBasicMaterial;
+  private readonly magnetBeadsGroup: THREE.Group;
+  private powerUpHasUmbrella = false;
+  private powerUpUmbrellaOpen = false;
+  private powerUpMagnetActive = false;
+  private powerUpMegaActive = false;
+  private umbrellaOpenBlend = 0;
+  private magnetBlend = 0;
+  private megaBlend = 0;
+  private prevMegaBlend = 0;
+  private windX = 0;
+  private windZ = 0;
+  private readonly megaGoldColor = new THREE.Color(0xffaa18);
+  private readonly tmpGlowColor = new THREE.Color();
 
   // Mouse skeleton
   private readonly mouseRoot: THREE.Group;
@@ -453,9 +481,13 @@ export class MouseWheelCharacter {
     this.chassisGroup.name = 'WheelChassis';
     this.group.add(this.chassisGroup);
 
+    this.trickGroup = new THREE.Group();
+    this.trickGroup.name = 'TrickWrapper';
+    this.chassisGroup.add(this.trickGroup);
+
     this.wheelSquashGroup = new THREE.Group();
     this.wheelSquashGroup.name = 'WheelSquash';
-    this.chassisGroup.add(this.wheelSquashGroup);
+    this.trickGroup.add(this.wheelSquashGroup);
 
     this.wheelSpinGroup = new THREE.Group();
     this.wheelSpinGroup.name = 'WheelSpin';
@@ -464,16 +496,62 @@ export class MouseWheelCharacter {
     this.riderAnchor = new THREE.Group();
     this.riderAnchor.name = 'RiderAnchor';
     this.riderAnchor.position.set(0, WHEEL_RADIUS, 0);
-    this.chassisGroup.add(this.riderAnchor);
+    this.trickGroup.add(this.riderAnchor);
 
     this.wipeoutHolder = new THREE.Group();
     this.wipeoutHolder.name = 'WipeoutHolder';
     this.group.add(this.wipeoutHolder);
 
-    // 1. Build the Swiss Cheese Wheel mesh
+    // 1. Build the Swiss Cheese Wheel mesh & Magnet Aura
     this.buildCheeseWheel(textures);
 
-    // 2. Build the Articulated White Mouse rig + Striped Scarf
+    this.magnetGroup = new THREE.Group();
+    this.magnetGroup.name = 'MagnetAura';
+    this.magnetGroup.visible = false;
+    this.wheelSquashGroup.add(this.magnetGroup);
+
+    this.magnetOuterMat = new THREE.MeshBasicMaterial({
+      color: 0x3ceeff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.magnetInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xffd54a,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const magnetOuterGeo = new THREE.TorusGeometry(WHEEL_RADIUS + 0.24, 0.022, 10, 48);
+    this.magnetOuterRing = new THREE.Mesh(magnetOuterGeo, this.magnetOuterMat);
+    this.magnetOuterRing.userData.noShadow = true;
+    this.magnetOuterRing.rotation.set(0.58, 0, 0.25);
+    this.magnetGroup.add(this.magnetOuterRing);
+
+    const magnetInnerGeo = new THREE.TorusGeometry(WHEEL_RADIUS + 0.17, 0.018, 10, 44);
+    this.magnetInnerRing = new THREE.Mesh(magnetInnerGeo, this.magnetInnerMat);
+    this.magnetInnerRing.userData.noShadow = true;
+    this.magnetInnerRing.rotation.set(-0.68, 0, -0.35);
+    this.magnetGroup.add(this.magnetInnerRing);
+
+    this.magnetBeadsGroup = new THREE.Group();
+    const beadGeo = new THREE.OctahedronGeometry(0.036, 0);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const r = WHEEL_RADIUS + 0.21;
+      const bead = new THREE.Mesh(
+        beadGeo,
+        i % 2 === 0 ? this.magnetOuterMat : this.magnetInnerMat,
+      );
+      bead.userData.noShadow = true;
+      bead.position.set(Math.cos(a) * r, Math.sin(a) * 0.22, Math.sin(a) * r);
+      this.magnetBeadsGroup.add(bead);
+    }
+    this.magnetGroup.add(this.magnetBeadsGroup);
+
+    // 2. Build the Articulated White Mouse rig + Striped Scarf + Cocktail Umbrella
     this.mouseRoot = new THREE.Group();
     this.mouseRoot.name = 'MouseRoot';
     this.riderAnchor.add(this.mouseRoot);
@@ -482,6 +560,13 @@ export class MouseWheelCharacter {
     this.hipsGroup.name = 'MouseHips';
     this.hipsGroup.position.set(0, 0.22, 0);
     this.mouseRoot.add(this.hipsGroup);
+
+    this.umbrellaGroup = new THREE.Group();
+    this.umbrellaGroup.name = 'CocktailUmbrella';
+    this.umbrellaGroup.visible = false;
+    this.umbrellaCanopyGroup = new THREE.Group();
+    this.umbrellaCanopyGroup.name = 'CocktailUmbrellaCanopy';
+    this.hipsGroup.add(this.umbrellaGroup);
 
     this.torsoMeshGroup = new THREE.Group();
     this.hipsGroup.add(this.torsoMeshGroup);
@@ -513,6 +598,7 @@ export class MouseWheelCharacter {
 
     this.buildMouseRig(textures);
     this.buildHats();
+    this.buildUmbrella();
 
     // Enable shadows across all wheel & mouse meshes (skip additive glow rings)
     this.group.traverse((obj) => {
@@ -1141,6 +1227,118 @@ export class MouseWheelCharacter {
     }
   }
 
+  private buildUmbrella(): void {
+    const woodMat = new THREE.MeshStandardMaterial({
+      color: 0xa4622d,
+      roughness: 0.68,
+      metalness: 0.05,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b545,
+      roughness: 0.24,
+      metalness: 0.84,
+      emissive: new THREE.Color(0x2e1b00),
+      emissiveIntensity: 0.14,
+    });
+    const redPanelMat = new THREE.MeshStandardMaterial({
+      color: 0xe6323e,
+      roughness: 0.48,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+      emissive: new THREE.Color(0x2a060a),
+      emissiveIntensity: 0.12,
+    });
+    const whitePanelMat = new THREE.MeshStandardMaterial({
+      color: 0xfffaf0,
+      roughness: 0.52,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+      emissive: new THREE.Color(0x1e1910),
+      emissiveIntensity: 0.08,
+    });
+
+    // Wooden shaft & rounded grip knob
+    const shaftGeo = new THREE.CylinderGeometry(0.011, 0.013, 0.48, 10);
+    const shaft = new THREE.Mesh(shaftGeo, woodMat);
+    shaft.position.y = 0.24;
+    this.umbrellaGroup.add(shaft);
+
+    const handleHookGeo = new THREE.TorusGeometry(0.032, 0.012, 8, 14, Math.PI);
+    const handleHook = new THREE.Mesh(handleHookGeo, woodMat);
+    handleHook.position.set(0.032, 0.005, 0);
+    handleHook.rotation.z = Math.PI;
+    this.umbrellaGroup.add(handleHook);
+
+    const gripRingGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.024, 10);
+    const gripRing = new THREE.Mesh(gripRingGeo, brassMat);
+    gripRing.position.y = 0.045;
+    this.umbrellaGroup.add(gripRing);
+
+    // Scalloped red-and-white cocktail canopy mounted at top of shaft
+    this.umbrellaCanopyGroup.position.set(0, 0.44, 0);
+    this.umbrellaGroup.add(this.umbrellaCanopyGroup);
+
+    const collarGeo = new THREE.CylinderGeometry(0.02, 0.026, 0.03, 12);
+    const collar = new THREE.Mesh(collarGeo, brassMat);
+    collar.position.y = 0.09;
+    this.umbrellaCanopyGroup.add(collar);
+
+    const brassTipGeo = new THREE.ConeGeometry(0.018, 0.072, 10);
+    const brassTip = new THREE.Mesh(brassTipGeo, brassMat);
+    brassTip.position.y = 0.138;
+    this.umbrellaCanopyGroup.add(brassTip);
+
+    const tipBeadGeo = new THREE.SphereGeometry(0.013, 8, 8);
+    const tipBead = new THREE.Mesh(tipBeadGeo, brassMat);
+    tipBead.position.y = 0.175;
+    this.umbrellaCanopyGroup.add(tipBead);
+
+    // 10 alternating domed gores with scalloped rim tabs & inner wooden ribs
+    const goreCount = 10;
+    const step = (Math.PI * 2) / goreCount;
+    const domePts = [
+      new THREE.Vector2(0.008, 0.095),
+      new THREE.Vector2(0.11, 0.084),
+      new THREE.Vector2(0.22, 0.052),
+      new THREE.Vector2(0.32, 0.005),
+      new THREE.Vector2(0.37, -0.045),
+    ];
+    const scallopGeo = new THREE.CircleGeometry(0.068, 10, 0, Math.PI);
+    const ribGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 0.35, 6);
+    ribGeo.rotateZ(Math.PI * 0.5);
+
+    for (let i = 0; i < goreCount; i++) {
+      const startAngle = i * step;
+      const mat = i % 2 === 0 ? redPanelMat : whitePanelMat;
+      const goreGeo = new THREE.LatheGeometry(domePts, 2, startAngle, step);
+      const gore = new THREE.Mesh(goreGeo, mat);
+      this.umbrellaCanopyGroup.add(gore);
+
+      // Scalloped hanging fringe tab along each panel's outer edge
+      const midAngle = startAngle + step * 0.5;
+      const scallop = new THREE.Mesh(scallopGeo, mat);
+      scallop.position.set(
+        Math.sin(midAngle) * 0.365,
+        -0.045,
+        Math.cos(midAngle) * 0.365,
+      );
+      scallop.rotation.order = 'YXZ';
+      scallop.rotation.set(Math.PI - 0.18, midAngle, 0);
+      this.umbrellaCanopyGroup.add(scallop);
+
+      // Thin wooden support rib underneath
+      const rib = new THREE.Mesh(ribGeo, woodMat);
+      rib.position.set(
+        Math.sin(startAngle) * 0.175,
+        0.02,
+        Math.cos(startAngle) * 0.175,
+      );
+      rib.rotation.order = 'YXZ';
+      rib.rotation.set(0, startAngle - Math.PI * 0.5, -0.34);
+      this.umbrellaCanopyGroup.add(rib);
+    }
+  }
+
   /**
    * Swaps cheese wheel skin, scarf colors/stripes, and mounted 3D hat cleanly at runtime.
    */
@@ -1184,16 +1382,37 @@ export class MouseWheelCharacter {
     this.feverActive = active;
   }
 
+  /**
+   * Updates active power-up visuals: Cocktail Umbrella (tucked vs open), Magnet rings, Mega Gouda scale & glow.
+   */
+  setPowerUpVisuals(opts: {
+    hasUmbrella: boolean;
+    umbrellaOpen: boolean;
+    magnetActive: boolean;
+    megaActive: boolean;
+  }): void {
+    this.powerUpHasUmbrella = Boolean(opts.hasUmbrella);
+    this.powerUpUmbrellaOpen = Boolean(opts.umbrellaOpen);
+    this.powerUpMagnetActive = Boolean(opts.magnetActive);
+    this.powerUpMegaActive = Boolean(opts.megaActive);
+  }
+
+  /**
+   * Sets current ambient side-wind vector in world XZ so the mouse's scarf visibly whips in crosswinds.
+   */
+  setWindVector(wx: number, wz: number): void {
+    this.windX = Number.isFinite(wx) ? wx : 0;
+    this.windZ = Number.isFinite(wz) ? wz : 0;
+  }
+
   private applyFeverEmissive(blend: number, pulse: number): void {
     const scarfBaseInt = SCARF_PALETTES[this.currentScarfId].emissiveIntensity;
+    const megaGlow = this.megaBlend;
+    const wheelGlow = Math.max(blend, megaGlow);
+
     if (blend <= 0.002) {
       this.feverRingMesh.visible = false;
       this.feverRingMat.opacity = 0;
-
-      this.wheelTreadMat.emissive.copy(this.wheelTreadBaseEmissive);
-      this.wheelTreadMat.emissiveIntensity = 0.1;
-      this.wheelCapMat.emissive.copy(this.wheelCapBaseEmissive);
-      this.wheelCapMat.emissiveIntensity = 0.12;
 
       this.scarfPrimaryMat.emissive.copy(this.scarfPrimaryBaseEmissive);
       this.scarfPrimaryMat.emissiveIntensity = scarfBaseInt;
@@ -1201,49 +1420,61 @@ export class MouseWheelCharacter {
       this.scarfSecondaryMat.emissiveIntensity = 0;
       this.scarfCollarMat.emissive.copy(this.scarfCollarBaseEmissive);
       this.scarfCollarMat.emissiveIntensity = 0;
+    } else {
+      this.feverRingMesh.visible = true;
+      this.feverRingMat.opacity = blend * (0.28 + 0.24 * pulse);
+      const ringScale = 1 + pulse * 0.045 * blend;
+      this.feverRingMesh.scale.set(1, ringScale, ringScale);
+
+      const shimmer = blend * (0.22 + 0.18 * pulse);
+      this.scarfPrimaryMat.emissive.lerpColors(
+        this.scarfPrimaryBaseEmissive,
+        this.feverGoldColor,
+        blend * 0.65,
+      );
+      this.scarfPrimaryMat.emissiveIntensity = scarfBaseInt + shimmer * 0.85;
+
+      this.scarfSecondaryMat.emissive.lerpColors(
+        this.scarfSecondaryBaseEmissive,
+        this.feverGoldColor,
+        blend * 0.65,
+      );
+      this.scarfSecondaryMat.emissiveIntensity = shimmer * 0.75;
+
+      this.scarfCollarMat.emissive.lerpColors(
+        this.scarfCollarBaseEmissive,
+        this.feverGoldColor,
+        blend * 0.65,
+      );
+      this.scarfCollarMat.emissiveIntensity = shimmer * 0.75;
+    }
+
+    if (wheelGlow <= 0.002) {
+      this.wheelTreadMat.emissive.copy(this.wheelTreadBaseEmissive);
+      this.wheelTreadMat.emissiveIntensity = 0.1;
+      this.wheelCapMat.emissive.copy(this.wheelCapBaseEmissive);
+      this.wheelCapMat.emissiveIntensity = 0.12;
       return;
     }
 
-    this.feverRingMesh.visible = true;
-    this.feverRingMat.opacity = blend * (0.28 + 0.24 * pulse);
-    const ringScale = 1 + pulse * 0.045 * blend;
-    this.feverRingMesh.scale.set(1, ringScale, ringScale);
+    // Blend Fever gold and Mega Gouda warm amber glow smoothly on the cheese wheel
+    const megaWeight = wheelGlow > 0.001 ? megaGlow / (megaGlow + blend + 0.0001) : 0;
+    this.tmpGlowColor.lerpColors(this.feverGoldColor, this.megaGoldColor, megaWeight * 0.85);
+    const wheelShimmer = wheelGlow * (0.24 + 0.18 * pulse);
 
-    const shimmer = blend * (0.22 + 0.18 * pulse);
     this.wheelTreadMat.emissive.lerpColors(
       this.wheelTreadBaseEmissive,
-      this.feverGoldColor,
-      blend * 0.72,
+      this.tmpGlowColor,
+      wheelGlow * 0.76,
     );
-    this.wheelTreadMat.emissiveIntensity = 0.1 + shimmer;
+    this.wheelTreadMat.emissiveIntensity = 0.1 + wheelShimmer;
 
     this.wheelCapMat.emissive.lerpColors(
       this.wheelCapBaseEmissive,
-      this.feverGoldColor,
-      blend * 0.72,
+      this.tmpGlowColor,
+      wheelGlow * 0.76,
     );
-    this.wheelCapMat.emissiveIntensity = 0.12 + shimmer;
-
-    this.scarfPrimaryMat.emissive.lerpColors(
-      this.scarfPrimaryBaseEmissive,
-      this.feverGoldColor,
-      blend * 0.65,
-    );
-    this.scarfPrimaryMat.emissiveIntensity = scarfBaseInt + shimmer * 0.85;
-
-    this.scarfSecondaryMat.emissive.lerpColors(
-      this.scarfSecondaryBaseEmissive,
-      this.feverGoldColor,
-      blend * 0.65,
-    );
-    this.scarfSecondaryMat.emissiveIntensity = shimmer * 0.75;
-
-    this.scarfCollarMat.emissive.lerpColors(
-      this.scarfCollarBaseEmissive,
-      this.feverGoldColor,
-      blend * 0.65,
-    );
-    this.scarfCollarMat.emissiveIntensity = shimmer * 0.75;
+    this.wheelCapMat.emissiveIntensity = 0.12 + wheelShimmer;
   }
 
   private updateFeverVisuals(dt: number, elapsed: number): void {
@@ -1253,9 +1484,83 @@ export class MouseWheelCharacter {
     if (this.feverBlend < 0.002 && target === 0) {
       this.feverBlend = 0;
     }
-    if (this.feverBlend > 0 || prevBlend > 0) {
+    if (
+      this.feverBlend > 0 ||
+      prevBlend > 0 ||
+      this.megaBlend > 0 ||
+      this.prevMegaBlend > 0
+    ) {
       const pulse = 0.5 + 0.5 * Math.sin(elapsed * 9.5);
       this.applyFeverEmissive(this.feverBlend, pulse);
+    }
+    this.prevMegaBlend = this.megaBlend;
+  }
+
+  private updatePowerUpVisuals(dt: number, elapsed: number, state: WheelPhysicsState): void {
+    // 1. Cocktail Umbrella visual (tucked behind back vs popped open overhead)
+    const umbrellaOpen = this.powerUpUmbrellaOpen || state.animState === 'umbrellaFloat';
+    const umbrellaTarget = umbrellaOpen ? 1 : 0;
+    this.umbrellaOpenBlend = damp(this.umbrellaOpenBlend, umbrellaTarget, umbrellaOpen ? 14 : 11, dt);
+    if (this.umbrellaOpenBlend < 0.002 && umbrellaTarget === 0) {
+      this.umbrellaOpenBlend = 0;
+    }
+
+    const showUmbrella =
+      this.powerUpHasUmbrella || umbrellaOpen || this.umbrellaOpenBlend > 0.01;
+    this.umbrellaGroup.visible = showUmbrella;
+    if (showUmbrella) {
+      const b = easeOutQuad(this.umbrellaOpenBlend);
+      // Tucked compactly across mouse's back -> pops straight above head with handle in front of paws
+      const posX = lerp(0.055, 0.0, b);
+      const posY = lerp(-0.04, 0.06, b);
+      const posZ = lerp(0.165, -0.095, b);
+      const rotX = lerp(-0.22, -0.04 + Math.cos(elapsed * 2.4) * 0.04, b);
+      const rotY = lerp(0.15, Math.sin(elapsed * 2.1) * 0.08, b);
+      const rotZ = lerp(-0.52, Math.sin(elapsed * 2.6) * 0.07, b);
+
+      this.umbrellaGroup.position.set(posX, posY, posZ);
+      this.umbrellaGroup.rotation.set(rotX, rotY, rotZ);
+
+      // Pop scale smoothly up to 1.35 when open!
+      const overallScale = lerp(0.66, 1.35, b);
+      this.umbrellaGroup.scale.setScalar(overallScale);
+
+      // Canopy unfurls from tightly folded cone to wide scalloped dome
+      const canopyXZ = lerp(0.24, 1.0, b);
+      const canopyY = lerp(1.38, 1.0, b);
+      this.umbrellaCanopyGroup.scale.set(canopyXZ, canopyY, canopyXZ);
+    }
+
+    // 2. Magnet pulsing translucent golden/cyan orbital rings
+    const magnetTarget = this.powerUpMagnetActive ? 1 : 0;
+    this.magnetBlend = damp(this.magnetBlend, magnetTarget, 8.5, dt);
+    if (this.magnetBlend < 0.002 && magnetTarget === 0) {
+      this.magnetBlend = 0;
+    }
+
+    if (this.magnetBlend <= 0.002) {
+      this.magnetGroup.visible = false;
+    } else {
+      this.magnetGroup.visible = true;
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 7.5);
+      const ringScale = 0.96 + pulse * 0.08;
+      this.magnetGroup.scale.setScalar(ringScale);
+
+      this.magnetOuterMat.opacity = this.magnetBlend * (0.34 + 0.24 * pulse);
+      this.magnetInnerMat.opacity = this.magnetBlend * (0.3 + 0.22 * (1 - pulse));
+
+      this.magnetOuterRing.rotation.set(
+        0.58 + Math.sin(elapsed * 2.2) * 0.16,
+        elapsed * 2.6,
+        0.25,
+      );
+      this.magnetInnerRing.rotation.set(
+        -0.68 + Math.cos(elapsed * 2.5) * 0.16,
+        -elapsed * 3.1,
+        -0.35,
+      );
+      this.magnetBeadsGroup.rotation.y = elapsed * 4.2;
+      this.magnetBeadsGroup.rotation.z = Math.sin(elapsed * 3.0) * 0.35;
     }
   }
 
@@ -1292,6 +1597,19 @@ export class MouseWheelCharacter {
     this.lastValidForward.set(0, 0, -1);
     this.feverActive = false;
     this.feverBlend = 0;
+    this.powerUpHasUmbrella = false;
+    this.powerUpUmbrellaOpen = false;
+    this.powerUpMagnetActive = false;
+    this.powerUpMegaActive = false;
+    this.umbrellaOpenBlend = 0;
+    this.magnetBlend = 0;
+    this.megaBlend = 0;
+    this.prevMegaBlend = 0;
+    this.windX = 0;
+    this.windZ = 0;
+    this.umbrellaGroup.visible = false;
+    this.magnetGroup.visible = false;
+    this.trickGroup.rotation.set(0, 0, 0);
     this.applyFeverEmissive(0, 0);
 
     this.poseHipsY = 0.22;
@@ -1426,10 +1744,25 @@ export class MouseWheelCharacter {
     this.tmpSpinQuat.copy(this.tmpChassisInv).multiply(this.tmpBodyQuat);
     this.wheelSpinGroup.quaternion.copy(this.tmpSpinQuat);
 
-    // 3. Wheel squash-and-stretch (jump charge compression, hop stretch, landing impact)
+    // 3. Mid-air trick wrapper rotation (spin360 around Y, backflip around X)
+    const isTrickSpin = state.activeTrick === 'spin360' || state.animState === 'trickSpin';
+    const isTrickFlip = state.activeTrick === 'backflip' || state.animState === 'trickFlip';
+    if (state.activeTrick === 'none' && !isTrickSpin && !isTrickFlip) {
+      this.trickGroup.rotation.set(0, 0, 0);
+    } else if (isTrickSpin) {
+      const p = easeInOutCubic(state.trickProgress);
+      this.trickGroup.rotation.set(0, p * Math.PI * 2, 0);
+    } else if (isTrickFlip) {
+      const p = easeInOutCubic(state.trickProgress);
+      this.trickGroup.rotation.set(p * Math.PI * 2, 0, 0);
+    } else {
+      this.trickGroup.rotation.set(0, 0, 0);
+    }
+
+    // 4. Wheel squash-and-stretch + Mega Gouda scaling
     this.updateWheelSquash(safeDt, state);
 
-    // 4. Track angular yaw rate for scarf centrifugal whip
+    // 5. Track angular yaw rate for scarf centrifugal whip
     let dYaw = state.headingYaw - this.prevHeadingYaw;
     while (dYaw > Math.PI) dYaw -= Math.PI * 2;
     while (dYaw < -Math.PI) dYaw += Math.PI * 2;
@@ -1437,9 +1770,11 @@ export class MouseWheelCharacter {
     this.yawRateSmoothed = damp(this.yawRateSmoothed, clamp(rawYawRate, -8, 8), 10, safeDt);
     this.prevHeadingYaw = state.headingYaw;
 
-    // 5. Handle sky-fall wipeout, 2-stage wheel-fall stumble/recovery, or normal riding
-    const isSkyWipeout = state.fellFromSky || state.animState === 'wipeout';
+    // 6. Handle sky-fall wipeout, 2-stage wheel-fall stumble/recovery, or normal/umbrella riding
+    const isUmbrellaFloat = state.animState === 'umbrellaFloat' || this.powerUpUmbrellaOpen;
+    const isSkyWipeout = !isUmbrellaFloat && (state.fellFromSky || state.animState === 'wipeout');
     const isStumbleRecovery =
+      !isUmbrellaFloat &&
       !isSkyWipeout &&
       (state.animState === 'stumble' || state.animState === 'recovering' || state.tippedOver);
 
@@ -1465,7 +1800,8 @@ export class MouseWheelCharacter {
       this.updateMouseRiding(safeDt, elapsed, state);
     }
 
-    // 6. Update dynamic spring-damper scarf tails & Fever glow shimmer
+    // 7. Update power-ups (umbrella, magnet), dynamic spring-damper scarf tails, & Fever/Mega glow
+    this.updatePowerUpVisuals(safeDt, elapsed, state);
     this.updateScarf(safeDt, elapsed, state);
     this.updateFeverVisuals(safeDt, elapsed);
 
@@ -1474,10 +1810,20 @@ export class MouseWheelCharacter {
   }
 
   private updateWheelSquash(dt: number, state: WheelPhysicsState): void {
-    const isSkyWipeout = state.fellFromSky || state.animState === 'wipeout';
+    const isUmbrellaFloat = state.animState === 'umbrellaFloat' || this.powerUpUmbrellaOpen;
+    const isSkyWipeout = !isUmbrellaFloat && (state.fellFromSky || state.animState === 'wipeout');
     const isStumbling =
+      !isUmbrellaFloat &&
       !isSkyWipeout &&
       (state.animState === 'stumble' || state.animState === 'recovering' || state.tippedOver);
+
+    // Smoothly damp Mega Gouda scale (1.0 -> 1.32x)
+    const megaTarget = this.powerUpMegaActive || state.megaActive ? 1 : 0;
+    this.megaBlend = damp(this.megaBlend, megaTarget, 6.5, dt);
+    if (this.megaBlend < 0.002 && megaTarget === 0) {
+      this.megaBlend = 0;
+    }
+    const megaScale = lerp(1.0, 1.32, this.megaBlend);
 
     // Kick vertical stretch on hop launch
     if (state.justHopped) {
@@ -1511,17 +1857,19 @@ export class MouseWheelCharacter {
     this.landingDip = clamp(this.landingDip + this.landingDipVel * dt, -0.1, 0.06);
 
     // Anchor squash at bottom of wheel when grounded, center when airborne
-    const targetAnchor = state.grounded && !isSkyWipeout ? 1 : 0;
+    const targetAnchor = state.grounded && !isSkyWipeout && !isUmbrellaFloat ? 1 : 0;
     this.anchorBottomBlend = damp(this.anchorBottomBlend, targetAnchor, 16, dt);
 
     const sY = isSkyWipeout ? 1 : 1 + this.squashOffset;
     const sXZ = isSkyWipeout ? 1 : 1 / Math.sqrt(Math.max(0.5, sY));
+    const finalSY = sY * megaScale;
+    const finalSXZ = sXZ * megaScale;
 
-    this.wheelSquashGroup.scale.set(sXZ, sY, sXZ);
-    this.wheelSquashGroup.position.y = -WHEEL_RADIUS * (1 - sY) * this.anchorBottomBlend;
+    this.wheelSquashGroup.scale.set(finalSXZ, finalSY, finalSXZ);
+    this.wheelSquashGroup.position.y = -WHEEL_RADIUS * (1 - finalSY) * this.anchorBottomBlend;
 
-    // Keep riderAnchor seated cleanly on top of the squashed/stretched cheese rim
-    this.riderAnchor.position.y = this.wheelSquashGroup.position.y + WHEEL_RADIUS * sY;
+    // Keep riderAnchor seated cleanly on top of the squashed/stretched & Mega-scaled cheese rim
+    this.riderAnchor.position.y = this.wheelSquashGroup.position.y + WHEEL_RADIUS * finalSY;
   }
 
   private updateMouseRiding(dt: number, elapsed: number, state: WheelPhysicsState): void {
@@ -1751,10 +2099,140 @@ export class MouseWheelCharacter {
         break;
       }
 
+      case 'trickSpin': {
+        // Celebratory 360-spin pose: flared arms wide, proud chest, playful tucked feet!
+        const spinPulse = Math.sin(clamp(state.trickProgress, 0, 1) * Math.PI);
+        tgtHipsY = 0.255 + spinPulse * 0.04;
+        tgtHipsZ = -0.01;
+        tgtTorsoPitch = -0.06;
+        tgtTorsoRoll = 0.16 * spinPulse;
+        tgtHeadPitch = 0.14;
+        tgtHeadYaw = 0.26 * spinPulse;
+
+        tgtLeftArmX = 0.36;
+        tgtRightArmX = 0.36;
+        tgtLeftArmZ = -1.42;
+        tgtRightArmZ = 1.42;
+
+        tgtLeftLegX = 0.38;
+        tgtRightLegX = 0.22;
+        tgtLeftLegZ = -0.18;
+        tgtRightLegZ = 0.18;
+
+        tgtTailPitch = -0.15;
+        tgtTailYaw = 0.65 * spinPulse;
+        tgtEarBack = 0.12;
+
+        breathScaleY = 1.04;
+        breathScaleXZ = 0.98;
+        break;
+      }
+
+      case 'trickFlip': {
+        // Aerodynamic tucked backflip pose: knees tucked tight, paws gripping rim, ears back!
+        const flipPulse = Math.sin(clamp(state.trickProgress, 0, 1) * Math.PI);
+        tgtHipsY = 0.175;
+        tgtHipsZ = -0.025;
+        tgtTorsoPitch = -0.62 - flipPulse * 0.18;
+        tgtTorsoRoll = 0;
+        tgtHeadPitch = 0.42;
+        tgtHeadYaw = 0;
+
+        tgtLeftArmX = 1.05;
+        tgtRightArmX = 1.05;
+        tgtLeftArmZ = -0.44;
+        tgtRightArmZ = 0.44;
+
+        tgtLeftLegX = 1.02;
+        tgtRightLegX = 1.02;
+        tgtLeftLegZ = -0.24;
+        tgtRightLegZ = 0.24;
+
+        tgtTailPitch = -0.35;
+        tgtTailYaw = Math.sin(elapsed * 18) * 0.16;
+        tgtEarBack = 0.38;
+
+        breathScaleY = 0.94;
+        breathScaleXZ = 1.03;
+        break;
+      }
+
+      case 'umbrellaFloat': {
+        // Mary-Poppins sky rescue: both paws grip umbrella handle overhead, legs dangle & kick gently!
+        const sway = Math.sin(elapsed * 2.6);
+        const kick = Math.sin(elapsed * 7.4);
+        tgtHipsY = 0.28 + Math.sin(elapsed * 3.2) * 0.025;
+        tgtHipsZ = 0.01;
+        tgtTorsoPitch = 0.06 + Math.cos(elapsed * 2.2) * 0.04;
+        tgtTorsoRoll = sway * 0.11;
+
+        tgtHeadPitch = 0.12;
+        tgtHeadYaw = Math.sin(elapsed * 1.9) * 0.18;
+        tgtHeadRoll = -sway * 0.06;
+
+        // Both arms reach forward and up to clasp the wooden cocktail umbrella handle
+        tgtLeftArmX = 1.88;
+        tgtRightArmX = 1.88;
+        tgtLeftArmZ = 0.34;
+        tgtRightArmZ = -0.34;
+
+        // Legs dangle and gently kick in mid-air
+        tgtLeftLegX = -0.14 + kick * 0.36;
+        tgtRightLegX = -0.14 - kick * 0.36;
+        tgtLeftLegZ = -0.11;
+        tgtRightLegZ = 0.11;
+
+        tgtTailPitch = 0.38 + Math.sin(elapsed * 4.0) * 0.1;
+        tgtTailYaw = sway * 0.28;
+        tgtEarBack = -0.06;
+
+        breathScaleY = 1.03;
+        breathScaleXZ = 0.985;
+        break;
+      }
+
       case 'stumble':
       case 'recovering':
       case 'wipeout':
         break;
+    }
+
+    // Override pose if powerUpUmbrellaOpen or activeTrick is set even while animState is airborne
+    if (this.powerUpUmbrellaOpen && anim !== 'umbrellaFloat') {
+      const sway = Math.sin(elapsed * 2.6);
+      const kick = Math.sin(elapsed * 7.4);
+      tgtHipsY = 0.28 + Math.sin(elapsed * 3.2) * 0.025;
+      tgtTorsoPitch = 0.06;
+      tgtTorsoRoll = sway * 0.11;
+      tgtLeftArmX = 1.88;
+      tgtRightArmX = 1.88;
+      tgtLeftArmZ = 0.34;
+      tgtRightArmZ = -0.34;
+      tgtLeftLegX = -0.14 + kick * 0.36;
+      tgtRightLegX = -0.14 - kick * 0.36;
+      tgtLeftLegZ = -0.11;
+      tgtRightLegZ = 0.11;
+      tgtTailPitch = 0.38;
+      tgtTailYaw = sway * 0.28;
+    } else if (state.activeTrick === 'spin360' && anim !== 'trickSpin') {
+      const spinPulse = Math.sin(clamp(state.trickProgress, 0, 1) * Math.PI);
+      tgtHipsY = 0.255 + spinPulse * 0.04;
+      tgtTorsoPitch = -0.06;
+      tgtLeftArmX = 0.36;
+      tgtRightArmX = 0.36;
+      tgtLeftArmZ = -1.42;
+      tgtRightArmZ = 1.42;
+      tgtTailYaw = 0.65 * spinPulse;
+    } else if (state.activeTrick === 'backflip' && anim !== 'trickFlip') {
+      tgtHipsY = 0.175;
+      tgtTorsoPitch = -0.68;
+      tgtLeftArmX = 1.05;
+      tgtRightArmX = 1.05;
+      tgtLeftArmZ = -0.44;
+      tgtRightArmZ = 0.44;
+      tgtLeftLegX = 1.02;
+      tgtRightLegX = 1.02;
+      tgtEarBack = 0.38;
     }
 
     // Smoothly blend all joint targets
@@ -2172,16 +2650,28 @@ export class MouseWheelCharacter {
       );
     }
 
-    // Local airflow blows opposite to linear velocity
-    this.tmpVecB.copy(this.tmpVecA).applyQuaternion(this.tmpQuatB).negate();
-    const airBack = clamp(this.tmpVecB.z, -8, 16); // positive when moving forward (-Z)
-    const airSide = clamp(this.tmpVecB.x, -10, 10);
+    // Relative world airflow = ambient wind (windX, 0, windZ) - character linear velocity
+    this.tmpVecB
+      .set(
+        this.windX - this.tmpVecA.x,
+        -this.tmpVecA.y,
+        this.windZ - this.tmpVecA.z,
+      );
+    const windSpeed = Math.min(this.tmpVecB.length(), 20);
+    this.tmpVecB.applyQuaternion(this.tmpQuatB);
+
+    const airBack = clamp(this.tmpVecB.z, -10, 18); // positive when moving forward (-Z)
+    const airSide = clamp(this.tmpVecB.x, -14, 14);
     const airUp = clamp(this.tmpVecB.y, -12, 12);
 
-    const windSpeed = Math.min(this.tmpVecA.length(), 16);
-    const flutterAmp = 0.04 + windSpeed * 0.016;
+    const isTrickSpin = state.activeTrick === 'spin360' || state.animState === 'trickSpin';
+    const isTrickFlip = state.activeTrick === 'backflip' || state.animState === 'trickFlip';
+    const trickSpinWhip = isTrickSpin ? 0.85 * Math.sin(clamp(state.trickProgress, 0, 1) * Math.PI) : 0;
+    const trickFlipTrail = isTrickFlip ? 0.45 * Math.sin(clamp(state.trickProgress, 0, 1) * Math.PI) : 0;
+
+    const flutterAmp = 0.04 + windSpeed * 0.017 + (isTrickSpin || isTrickFlip ? 0.08 : 0);
     const flutterFreq = 5.5 + windSpeed * 1.45;
-    const turnWhip = clamp(-this.yawRateSmoothed * 0.22, -0.75, 0.75);
+    const turnWhip = clamp(-this.yawRateSmoothed * 0.22 - trickSpinWhip, -1.05, 1.05);
 
     for (const tail of this.scarfTails) {
       let prevPitch = 0;
@@ -2197,7 +2687,7 @@ export class MouseWheelCharacter {
         let targetYaw: number;
 
         if (i === 0) {
-          // Root segment drapes down at rest, lifts horizontal into airflow as speed rises
+          // Root segment drapes down at rest, lifts horizontal into airflow as speed/wind rises
           const liftFromAir = clamp(airBack * 0.075, -0.25, 0.68);
           const liftFromFall = clamp(airUp * 0.065, -0.55, 0.7);
           const crouchOffset = state.animState === 'chargeCrouch' ? -0.35 * state.chargeRatio : 0;
@@ -2205,13 +2695,14 @@ export class MouseWheelCharacter {
           targetPitch =
             seg.restPitch -
             liftFromAir -
-            liftFromFall +
+            liftFromFall -
+            trickFlipTrail +
             crouchOffset +
             wave * flutterAmp * 0.7;
 
           targetYaw =
             seg.restYaw +
-            clamp(airSide * 0.075, -0.65, 0.65) +
+            clamp(airSide * 0.095, -0.95, 0.95) +
             turnWhip +
             wave2 * flutterAmp * 0.8;
         } else {
@@ -2219,14 +2710,15 @@ export class MouseWheelCharacter {
           const dragFlatten = clamp(windSpeed * 0.035, 0, 0.22);
           targetPitch =
             seg.restPitch * (1 - dragFlatten * 2.5) -
-            clamp(airUp * 0.032, -0.35, 0.42) +
+            clamp(airUp * 0.032, -0.35, 0.42) -
+            trickFlipTrail * 0.35 +
             wave * flutterAmp * (0.9 + segWeight * 0.65) -
             prevPitch * 0.14;
 
           targetYaw =
             seg.restYaw +
-            clamp(airSide * 0.04, -0.4, 0.4) +
-            turnWhip * 0.45 +
+            clamp(airSide * 0.055, -0.55, 0.55) +
+            turnWhip * 0.48 +
             wave2 * flutterAmp * (0.85 + segWeight * 0.5) -
             prevYaw * 0.12;
         }

@@ -1,6 +1,48 @@
 import type * as THREE from 'three';
 
-export type GamePhase = 'title' | 'playing' | 'stumbling' | 'gameover';
+export type GamePhase = 'title' | 'playing' | 'stumbling' | 'umbrellaSave' | 'gameover';
+
+export type TrickType = 'none' | 'spin360' | 'backflip';
+
+export type PowerUpKind = 'umbrella' | 'magnet' | 'mega';
+
+export type WeatherEventKind = 'none' | 'windLeft' | 'windRight' | 'cheeseRain';
+
+export type LandmarkKind = 'circus' | 'butterHighway' | 'kitchen';
+
+export type MissionKind =
+  | 'bouncePads'
+  | 'tricks'
+  | 'closeCalls'
+  | 'wedges'
+  | 'strike'
+  | 'distance'
+  | 'bankedTrack'
+  | 'powerUps';
+
+export interface MissionItem {
+  id: string;
+  kind: MissionKind;
+  label: string;
+  target: number;
+  progress: number;
+  completed: boolean;
+  xpReward: number;
+}
+
+export interface MouseRankInfo {
+  rank: number;
+  title: string;
+  scoreBonusPct: number;
+  currentXp: number;
+  nextRankXp: number;
+}
+
+export interface TrickLandingEvent {
+  count: number;
+  clean: boolean;
+  type: TrickType;
+}
 
 export type GameMode = 'classic' | 'daily';
 
@@ -51,6 +93,11 @@ export interface PlayerProfile {
   loadout: CosmeticLoadout;
   nickname: string;
   musicEnabled: boolean;
+  rankXp: number;
+  activeMissions: MissionItem[];
+  completedMissionIds: string[];
+  totalTricks: number;
+  totalPowerUps: number;
 }
 
 export interface GhostFrame {
@@ -92,7 +139,10 @@ export type MouseAnimState =
   | 'airborne'
   | 'stumble'
   | 'recovering'
-  | 'wipeout';
+  | 'wipeout'
+  | 'trickSpin'
+  | 'trickFlip'
+  | 'umbrellaFloat';
 
 export interface Vec3 {
   x: number;
@@ -187,6 +237,8 @@ export interface InputState {
   jumpJustReleased: boolean;
   cameraYaw: number;
   cameraPitch: number;
+  trickSpinPressed?: boolean;
+  trickFlipPressed?: boolean;
 }
 
 export interface WheelPhysicsState {
@@ -213,6 +265,11 @@ export interface WheelPhysicsState {
   wipeoutReason: 'tipped' | 'fell' | null;
   butterSlickTimer: number;
   justClosedCallTilt: boolean;
+  activeTrick: TrickType;
+  trickProgress: number;
+  tricksLandedCount: number;
+  justLandedTrick: TrickLandingEvent | null;
+  megaActive: boolean;
 }
 
 export interface GameTextures {
@@ -249,7 +306,13 @@ export type ScoreEventKind =
   | 'closeCall'
   | 'strike'
   | 'boost'
-  | 'bounce';
+  | 'bounce'
+  | 'trick'
+  | 'hoop'
+  | 'barrelDodge'
+  | 'powerUp'
+  | 'umbrellaSave'
+  | 'mission';
 
 export type ScorePopupVariant = 'positive' | 'bonus' | 'penalty';
 
@@ -274,6 +337,11 @@ export interface EndlessCourseUpdateResult {
   safeRecoveryPos: Vec3;
   safeRecoveryYaw: number;
   forwardProgressMeters: number;
+  newPowerUps: { id: number; kind: PowerUpKind; worldPos: Vec3 }[];
+  newHoops: { id: number; worldPos: Vec3 }[];
+  barrelDodges: { id: number; worldPos: Vec3 }[];
+  enteredLandmark: { kind: LandmarkKind; name: string; worldPos: Vec3 } | null;
+  onBankedTrack: boolean;
 }
 
 export interface EndlessCourseController {
@@ -300,6 +368,8 @@ export interface EndlessCourseController {
     highestSegment: number;
     totalDisposedChunks: number;
   };
+  pullWedgesToward: (target: Vec3, radius: number, dt: number) => void;
+  spawnCheeseRainWedges: (playerPos: Vec3, count?: number) => void;
   dispose: () => void;
 }
 
@@ -324,6 +394,15 @@ export interface HudSnapshot {
   biomeId: SkyBiomeId;
   dailyLabel: string;
   feverActive: boolean;
+  hasUmbrella: boolean;
+  magnetRemaining: number;
+  megaRemaining: number;
+  weatherKind: WeatherEventKind;
+  windStrength: number;
+  tricksLanded: number;
+  rankInfo: MouseRankInfo;
+  activeTrick: TrickType;
+  airborne: boolean;
 }
 
 export interface GameOverStats {
@@ -345,4 +424,11 @@ export interface GameOverStats {
   closeCalls: number;
   newlyUnlocked: string[];
   biomeName: string;
+  tricksLanded: number;
+  hoopsCleared: number;
+  barrelDodges: number;
+  umbrellaSaves: number;
+  rankInfo: MouseRankInfo;
+  rankedUp: boolean;
+  completedMissions: string[];
 }

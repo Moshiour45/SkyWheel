@@ -11,6 +11,7 @@ export interface MobileInputSnapshot {
   steerAxis: number; // -1 (left) to +1 (right)
   jumpHeld: boolean;
   jumpJustReleased: boolean;
+  trickPressed: boolean;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -55,6 +56,8 @@ const DESKTOP_CONTROL_KEYS = new Set([
   'KeyA',
   'KeyS',
   'KeyD',
+  'KeyQ',
+  'KeyE',
   'ArrowUp',
   'ArrowDown',
   'ArrowLeft',
@@ -114,6 +117,8 @@ export class MobileControls {
 
   private readonly hopEl: HTMLButtonElement;
   private readonly hopDiskEl: HTMLSpanElement;
+  private readonly hopLabelEl: HTMLSpanElement;
+  private readonly hopSublabelEl: HTMLSpanElement;
   private readonly hopRingProgressEl: SVGCircleElement;
 
   private touchActivated = false;
@@ -125,12 +130,15 @@ export class MobileControls {
   private joystickCenterX = 0;
   private joystickCenterY = 0;
   private hopPointerId: number | null = null;
+  private hopWasTrickTap = false;
 
   // Normalized input state
   private moveAxis = 0;
   private steerAxis = 0;
   private jumpHeld = false;
   private jumpJustReleased = false;
+  private trickPressed = false;
+  private airborne = false;
   private lastChargeRatio = -1;
 
   constructor(container?: HTMLElement | null) {
@@ -169,10 +177,12 @@ export class MobileControls {
     this.arrowLeftEl = joystickBuild.arrowLeft;
     this.arrowRightEl = joystickBuild.arrowRight;
 
-    // Build Right-Thumb Hold-and-Release HOP Button
+    // Build Right-Thumb Hold-and-Release HOP / Air TRICK Button
     const hopBuild = this.buildHopButton();
     this.hopEl = hopBuild.button;
     this.hopDiskEl = hopBuild.disk;
+    this.hopLabelEl = hopBuild.label;
+    this.hopSublabelEl = hopBuild.sublabel;
     this.hopRingProgressEl = hopBuild.progressRing;
 
     this.container.appendChild(this.joystickEl);
@@ -217,8 +227,39 @@ export class MobileControls {
           ? `rgba(255, 90, 31, ${glowAlpha})`
           : `rgba(250, 204, 21, ${glowAlpha})`;
       this.hopEl.style.boxShadow = `0 10px 28px rgba(15, 23, 42, 0.5), 0 0 ${glowRadius}px ${glowColor}`;
+    } else if (this.airborne) {
+      this.hopEl.style.boxShadow =
+        '0 10px 28px rgba(15, 23, 42, 0.52), 0 0 22px rgba(56, 189, 248, 0.62), 0 0 10px rgba(250, 204, 21, 0.5)';
     } else {
       this.hopEl.style.boxShadow = '0 12px 30px rgba(15, 23, 42, 0.48)';
+    }
+  }
+
+  setAirborne(airborne: boolean): void {
+    if (this.disposed) return;
+    if (this.airborne === airborne) return;
+    this.airborne = airborne;
+
+    if (airborne) {
+      this.hopLabelEl.textContent = 'TRICK';
+      this.hopSublabelEl.textContent = 'TAP!';
+      this.hopEl.setAttribute('aria-label', 'Tap to perform mid-air trick');
+      this.hopEl.style.borderColor = 'rgba(103, 232, 249, 0.92)';
+      this.hopEl.style.boxShadow =
+        '0 10px 28px rgba(15, 23, 42, 0.52), 0 0 22px rgba(56, 189, 248, 0.62), 0 0 10px rgba(250, 204, 21, 0.5)';
+      this.hopDiskEl.style.background =
+        'linear-gradient(135deg, #67e8f9 0%, #fde047 55%, #f59e0b 100%)';
+      this.hopDiskEl.style.borderColor = 'rgba(224, 242, 254, 0.95)';
+    } else {
+      this.hopLabelEl.textContent = 'HOP';
+      this.hopSublabelEl.textContent = 'HOLD';
+      this.hopEl.setAttribute('aria-label', 'Hold and release to hop');
+      this.hopEl.style.borderColor = '';
+      this.hopDiskEl.style.background = '';
+      this.hopDiskEl.style.borderColor = '';
+      if (this.lastChargeRatio <= 0.02) {
+        this.hopEl.style.boxShadow = '0 12px 30px rgba(15, 23, 42, 0.48)';
+      }
     }
   }
 
@@ -228,6 +269,7 @@ export class MobileControls {
       this.hopPointerId !== null ||
       this.jumpHeld ||
       this.jumpJustReleased ||
+      this.trickPressed ||
       Math.abs(this.moveAxis) > 0 ||
       Math.abs(this.steerAxis) > 0;
 
@@ -237,9 +279,11 @@ export class MobileControls {
       steerAxis: this.steerAxis,
       jumpHeld: this.jumpHeld,
       jumpJustReleased: this.jumpJustReleased,
+      trickPressed: this.trickPressed,
     };
 
     this.jumpJustReleased = false;
+    this.trickPressed = false;
     return snapshot;
   }
 
@@ -257,9 +301,12 @@ export class MobileControls {
     this.steerAxis = 0;
     this.jumpHeld = false;
     this.jumpJustReleased = false;
+    this.trickPressed = false;
+    this.hopWasTrickTap = false;
 
     this.resetJoystickVisuals();
     this.setHopPressedVisual(false);
+    this.setAirborne(false);
     this.setChargeRatio(0);
   }
 
@@ -365,6 +412,8 @@ export class MobileControls {
   private buildHopButton(): {
     button: HTMLButtonElement;
     disk: HTMLSpanElement;
+    label: HTMLSpanElement;
+    sublabel: HTMLSpanElement;
     progressRing: SVGCircleElement;
   } {
     const button = document.createElement('button');
@@ -433,7 +482,7 @@ export class MobileControls {
     svg.appendChild(progressRing);
     button.appendChild(svg);
 
-    return { button, disk, progressRing };
+    return { button, disk, label: hopLabel, sublabel: holdSublabel, progressRing };
   }
 
   private bindEvents(): void {
@@ -633,12 +682,19 @@ export class MobileControls {
     this.hopPointerId = e.pointerId;
     this.safeSetPointerCapture(this.hopEl, e.pointerId);
 
-    this.jumpHeld = true;
+    if (this.airborne) {
+      this.hopWasTrickTap = true;
+      this.trickPressed = true;
+      this.jumpHeld = false;
+    } else {
+      this.hopWasTrickTap = false;
+      this.jumpHeld = true;
+    }
     this.setHopPressedVisual(true);
 
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(10);
+        navigator.vibrate(this.airborne ? 14 : 10);
       }
     } catch {
       // Ignore blocked or unsupported haptic feedback
@@ -661,10 +717,13 @@ export class MobileControls {
     this.hopPointerId = null;
     this.setHopPressedVisual(false);
 
-    if (this.jumpHeld) {
+    if (!this.hopWasTrickTap && this.jumpHeld) {
       this.jumpHeld = false;
       this.jumpJustReleased = true;
+    } else {
+      this.jumpHeld = false;
     }
+    this.hopWasTrickTap = false;
   }
 
   private setHopPressedVisual(pressed: boolean): void {
