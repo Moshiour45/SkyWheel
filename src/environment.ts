@@ -1,5 +1,156 @@
 import * as THREE from 'three';
-import type { Vec3 } from './types';
+import type { SkyBiomeInfo, Vec3 } from './types';
+
+export const SKY_BIOMES: readonly SkyBiomeInfo[] = [
+  { id: 'morning', name: 'Sunlit Morning', minDistance: 0 },
+  { id: 'sunset', name: 'Golden Sunset', minDistance: 250 },
+  { id: 'twilight', name: 'Cotton-Candy Twilight', minDistance: 600 },
+  { id: 'aurora', name: 'Starry Aurora', minDistance: 1000 },
+];
+
+export function getSkyBiomeForDistance(distanceMeters: number): SkyBiomeInfo {
+  const d = Number.isFinite(distanceMeters) ? distanceMeters : 0;
+  let active = SKY_BIOMES[0];
+  for (let i = 1; i < SKY_BIOMES.length; i++) {
+    if (d >= SKY_BIOMES[i].minDistance) {
+      active = SKY_BIOMES[i];
+    }
+  }
+  return active;
+}
+
+interface BiomeVisualPreset {
+  zenith: THREE.Color;
+  midSky: THREE.Color;
+  horizon: THREE.Color;
+  nadir: THREE.Color;
+  sunColor: THREE.Color;
+  starStrength: number;
+  auroraStrength: number;
+  fogColor: THREE.Color;
+  bgColor: THREE.Color;
+  sunLightColor: THREE.Color;
+  sunLightIntensity: number;
+  hemiSkyColor: THREE.Color;
+  hemiGroundColor: THREE.Color;
+  hemiIntensity: number;
+  rimLightColor: THREE.Color;
+  rimIntensity: number;
+  cloudEmissive: THREE.Color;
+  horizonCloudEmissive: THREE.Color;
+  moteColor: THREE.Color;
+  moteOpacity: number;
+  moteScaleMul: number;
+  fireflyFactor: number;
+}
+
+const BIOME_PRESETS: readonly BiomeVisualPreset[] = [
+  // 0: morning (Sunlit Morning)
+  {
+    zenith: new THREE.Color(0.11, 0.45, 0.85),
+    midSky: new THREE.Color(0.36, 0.72, 0.98),
+    horizon: new THREE.Color(1.0, 0.94, 0.82),
+    nadir: new THREE.Color(0.76, 0.89, 0.98),
+    sunColor: new THREE.Color(1.0, 0.92, 0.7),
+    starStrength: 0.0,
+    auroraStrength: 0.0,
+    fogColor: new THREE.Color(0xd2ebfc),
+    bgColor: new THREE.Color(0x88c8f7),
+    sunLightColor: new THREE.Color(0xfff1d4),
+    sunLightIntensity: 2.6,
+    hemiSkyColor: new THREE.Color(0x8fd2ff),
+    hemiGroundColor: new THREE.Color(0xffdba4),
+    hemiIntensity: 1.05,
+    rimLightColor: new THREE.Color(0xffd79e),
+    rimIntensity: 0.55,
+    cloudEmissive: new THREE.Color(0x38342e),
+    horizonCloudEmissive: new THREE.Color(0x524b42),
+    moteColor: new THREE.Color(0xffffff),
+    moteOpacity: 0.62,
+    moteScaleMul: 1.0,
+    fireflyFactor: 0.0,
+  },
+  // 1: sunset (Golden Sunset)
+  {
+    zenith: new THREE.Color(0.2, 0.22, 0.54),
+    midSky: new THREE.Color(0.84, 0.44, 0.48),
+    horizon: new THREE.Color(1.0, 0.72, 0.42),
+    nadir: new THREE.Color(0.88, 0.64, 0.56),
+    sunColor: new THREE.Color(1.0, 0.68, 0.34),
+    starStrength: 0.14,
+    auroraStrength: 0.0,
+    fogColor: new THREE.Color(0xf7c39a),
+    bgColor: new THREE.Color(0xe38b72),
+    sunLightColor: new THREE.Color(0xffbe7a),
+    sunLightIntensity: 2.35,
+    hemiSkyColor: new THREE.Color(0xffb49a),
+    hemiGroundColor: new THREE.Color(0xffc988),
+    hemiIntensity: 0.98,
+    rimLightColor: new THREE.Color(0xff9a62),
+    rimIntensity: 0.78,
+    cloudEmissive: new THREE.Color(0x5c3626),
+    horizonCloudEmissive: new THREE.Color(0x7a4630),
+    moteColor: new THREE.Color(0xffe090),
+    moteOpacity: 0.72,
+    moteScaleMul: 1.12,
+    fireflyFactor: 0.22,
+  },
+  // 2: twilight (Cotton-Candy Twilight)
+  {
+    zenith: new THREE.Color(0.11, 0.11, 0.34),
+    midSky: new THREE.Color(0.48, 0.28, 0.62),
+    horizon: new THREE.Color(0.98, 0.62, 0.78),
+    nadir: new THREE.Color(0.58, 0.46, 0.72),
+    sunColor: new THREE.Color(1.0, 0.78, 0.88),
+    starStrength: 0.74,
+    auroraStrength: 0.16,
+    fogColor: new THREE.Color(0xc8a4d8),
+    bgColor: new THREE.Color(0x7a5496),
+    sunLightColor: new THREE.Color(0xffd2e6),
+    sunLightIntensity: 1.9,
+    hemiSkyColor: new THREE.Color(0xc49eff),
+    hemiGroundColor: new THREE.Color(0xffb6cc),
+    hemiIntensity: 0.96,
+    rimLightColor: new THREE.Color(0x9be2ff),
+    rimIntensity: 0.85,
+    cloudEmissive: new THREE.Color(0x3e2a54),
+    horizonCloudEmissive: new THREE.Color(0x573a6e),
+    moteColor: new THREE.Color(0xffe878),
+    moteOpacity: 0.9,
+    moteScaleMul: 1.48,
+    fireflyFactor: 0.88,
+  },
+  // 3: aurora (Starry Aurora)
+  {
+    zenith: new THREE.Color(0.03, 0.06, 0.18),
+    midSky: new THREE.Color(0.08, 0.19, 0.36),
+    horizon: new THREE.Color(0.24, 0.56, 0.62),
+    nadir: new THREE.Color(0.12, 0.24, 0.38),
+    sunColor: new THREE.Color(0.74, 0.96, 1.0),
+    starStrength: 1.0,
+    auroraStrength: 1.0,
+    fogColor: new THREE.Color(0x36647a),
+    bgColor: new THREE.Color(0x162d48),
+    sunLightColor: new THREE.Color(0xc8f4ff),
+    sunLightIntensity: 1.78,
+    hemiSkyColor: new THREE.Color(0x68e4c8),
+    hemiGroundColor: new THREE.Color(0x9a88d8),
+    hemiIntensity: 0.98,
+    rimLightColor: new THREE.Color(0x66ffc8),
+    rimIntensity: 0.95,
+    cloudEmissive: new THREE.Color(0x1b3a4a),
+    horizonCloudEmissive: new THREE.Color(0x244d5e),
+    moteColor: new THREE.Color(0xfff07a),
+    moteOpacity: 0.96,
+    moteScaleMul: 1.65,
+    fireflyFactor: 1.0,
+  },
+];
+
+function smoothstep01(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
 
 export interface EnvironmentOptions {
   isMobile?: boolean;
@@ -81,6 +232,13 @@ const SKY_VERTEX_SHADER = /* glsl */ `
 const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;
   uniform float uTime;
+  uniform vec3 uZenith;
+  uniform vec3 uMidSky;
+  uniform vec3 uHorizon;
+  uniform vec3 uNadir;
+  uniform vec3 uSunColor;
+  uniform float uStarStrength;
+  uniform float uAuroraStrength;
   varying vec3 vWorldDir;
 
   float hash(vec2 p) {
@@ -109,25 +267,38 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     return v;
   }
 
+  vec3 starLayer(vec2 uv, float scale, float threshold, float timeOffset) {
+    vec2 grid = uv * scale;
+    vec2 cell = floor(grid);
+    vec2 local = fract(grid);
+
+    float h1 = hash(cell);
+    if (h1 < threshold) return vec3(0.0);
+
+    float h2 = hash(cell + vec2(19.37, 41.13));
+    float h3 = hash(cell + vec2(73.11, 13.79));
+    vec2 pos = vec2(0.2 + 0.6 * h2, 0.2 + 0.6 * h3);
+    float dist = length(local - pos);
+    float core = smoothstep(0.095, 0.012, dist);
+    float twinkle = 0.55 + 0.45 * sin(uTime * (2.2 + h3 * 4.2) + h2 * 42.0 + timeOffset);
+    float brightness = (0.55 + 0.45 * ((h1 - threshold) / (1.0 - threshold))) * twinkle;
+    vec3 tint = mix(vec3(0.82, 0.91, 1.0), vec3(1.0, 0.95, 0.82), h2);
+    return tint * core * brightness;
+  }
+
   void main() {
     vec3 dir = normalize(vWorldDir);
     float y = dir.y;
-
-    // Stylized sunlit UE5 sky palette
-    vec3 zenithColor = vec3(0.11, 0.45, 0.85);   // Rich cerulean zenith
-    vec3 midSkyColor = vec3(0.36, 0.72, 0.98);   // Bright azure mid-sky
-    vec3 horizonColor = vec3(1.00, 0.94, 0.82);  // Warm sunlit cream horizon glow
-    vec3 nadirColor = vec3(0.76, 0.89, 0.98);    // Airy cloud-bounce mist below
 
     vec3 col;
     if (y >= 0.0) {
       float tHorizon = pow(1.0 - clamp(y, 0.0, 1.0), 3.2);
       float tZenith = smoothstep(0.08, 0.78, y);
-      col = mix(midSkyColor, zenithColor, tZenith);
-      col = mix(col, horizonColor, tHorizon);
+      col = mix(uMidSky, uZenith, tZenith);
+      col = mix(col, uHorizon, tHorizon);
     } else {
       float tDown = smoothstep(0.0, 0.42, -y);
-      col = mix(horizonColor, nadirColor, tDown);
+      col = mix(uHorizon, uNadir, tDown);
     }
 
     // Subtle high-altitude wispy cirrus streaks above horizon
@@ -135,18 +306,52 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
       vec2 skyUv = dir.xz / (y + 0.22) * 1.45 + vec2(uTime * 0.008, uTime * 0.004);
       float wisp = fbm(skyUv * vec2(1.1, 2.2));
       float wispMask = smoothstep(0.56, 0.84, wisp) * smoothstep(0.04, 0.28, y) * smoothstep(0.88, 0.22, y);
-      col = mix(col, vec3(1.0, 0.98, 0.94), wispMask * 0.26);
+      vec3 wispTint = mix(uHorizon, vec3(1.0, 0.98, 0.94), 0.58);
+      col = mix(col, wispTint, wispMask * (0.26 - 0.14 * uAuroraStrength));
     }
 
-    // Warm sun scattering glow + crisp glowing sun disc
+    // Twinkling stars in twilight & aurora biomes
+    if (uStarStrength > 0.001 && y > 0.02) {
+      vec2 starUv = dir.xz / (y + 0.36);
+      float elevMask = smoothstep(0.03, 0.28, y);
+      vec3 stars =
+        starLayer(starUv, 24.0, 0.88, 0.0) * 1.15 +
+        starLayer(starUv + vec2(4.7, -2.3), 46.0, 0.91, 1.9) * 0.85;
+      col += stars * elevMask * uStarStrength;
+    }
+
+    // Shimmering green-violet aurora ribbons overhead at 1000m+
+    if (uAuroraStrength > 0.001 && y > 0.06) {
+      vec2 aUv = dir.xz / (y + 0.30);
+      float warp1 = fbm(aUv * 0.85 + vec2(uTime * 0.07, -uTime * 0.045));
+      float wave1 = sin(aUv.x * 1.85 + uTime * 0.36 + warp1 * 2.8);
+      float ribbon1 = exp(-abs(aUv.y * 1.25 + wave1 * 0.55 - 0.22) * 3.8);
+
+      float warp2 = fbm(aUv * 1.12 - vec2(uTime * 0.055, uTime * 0.06));
+      float wave2 = cos(aUv.x * 1.35 - uTime * 0.28 + warp2 * 2.5);
+      float ribbon2 = exp(-abs(aUv.y * 1.05 + wave2 * 0.62 + 0.42) * 3.5);
+
+      float shimmer = 0.62 + 0.38 * sin(aUv.x * 7.2 + uTime * 1.35 + wave1 * 2.2);
+      float auroraMask = smoothstep(0.08, 0.34, y) * smoothstep(0.96, 0.42, y);
+      float band = (ribbon1 * 0.9 + ribbon2 * 0.72) * shimmer * auroraMask;
+
+      float colorMix = clamp(ribbon2 * 0.65 + smoothstep(0.24, 0.74, y) * 0.6, 0.0, 1.0);
+      vec3 emerald = vec3(0.14, 0.98, 0.66);
+      vec3 violet = vec3(0.66, 0.32, 0.98);
+      vec3 auroraCol = mix(emerald, violet, colorMix);
+      col += auroraCol * band * uAuroraStrength * 0.76;
+    }
+
+    // Sun / moon scattering glow + crisp glowing disc
     float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-    float wideHalo = pow(sunDot, 5.0) * 0.28;
-    float tightHalo = pow(sunDot, 48.0) * 0.65;
+    float sunFade = 1.0 - uAuroraStrength * 0.38;
+    float wideHalo = pow(sunDot, 5.0) * 0.28 * sunFade;
+    float tightHalo = pow(sunDot, 48.0) * 0.65 * sunFade;
     float sunDisc = smoothstep(0.9968, 0.9986, sunDot);
 
-    col += vec3(1.0, 0.86, 0.56) * wideHalo;
-    col += vec3(1.0, 0.95, 0.78) * tightHalo;
-    col = mix(col, vec3(1.0, 0.99, 0.92) * 1.35, sunDisc);
+    col += uSunColor * wideHalo;
+    col += mix(uSunColor, vec3(1.0), 0.45) * tightHalo;
+    col = mix(col, mix(uSunColor, vec3(1.0), 0.68) * 1.32, sunDisc);
 
     gl_FragColor = vec4(col, 1.0);
   }
@@ -180,15 +385,22 @@ export class Environment {
 
   private readonly skyMesh: THREE.Mesh;
   private readonly skyMaterial: THREE.ShaderMaterial;
+  private readonly sceneBgColor: THREE.Color;
+  private readonly sceneFog: THREE.FogExp2;
 
   private readonly cloudSeaMesh: THREE.InstancedMesh;
+  private readonly cloudSeaMaterial: THREE.MeshLambertMaterial;
   private readonly cloudSeaPuffs: CloudPuffData[] = [];
 
   private readonly horizonCloudMesh: THREE.InstancedMesh;
+  private readonly horizonCloudMaterial: THREE.MeshLambertMaterial;
   private readonly horizonClouds: HorizonCloudData[] = [];
 
   private readonly moteMesh: THREE.InstancedMesh;
+  private readonly moteMaterial: THREE.MeshBasicMaterial;
   private readonly motes: MoteData[] = [];
+  private fireflyFactor = 0;
+  private moteScaleMul = 1;
 
   private readonly crumbPool: ParticlePool;
   private readonly dustPool: ParticlePool;
@@ -227,8 +439,11 @@ export class Environment {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     // Warm sunlit sky fog & fallback background
-    scene.background = new THREE.Color(0x88c8f7);
-    scene.fog = new THREE.FogExp2(0xd2ebfc, 0.0024);
+    const morning = BIOME_PRESETS[0];
+    this.sceneBgColor = morning.bgColor.clone();
+    this.sceneFog = new THREE.FogExp2(morning.fogColor.getHex(), 0.0024);
+    scene.background = this.sceneBgColor;
+    scene.fog = this.sceneFog;
 
     // 1. Procedural Sky Dome (radius 420, BackSide)
     const skyGeo = new THREE.SphereGeometry(420, 32, 24);
@@ -238,6 +453,13 @@ export class Environment {
       uniforms: {
         uSunDir: { value: this.sunDir.clone() },
         uTime: { value: 0 },
+        uZenith: { value: morning.zenith.clone() },
+        uMidSky: { value: morning.midSky.clone() },
+        uHorizon: { value: morning.horizon.clone() },
+        uNadir: { value: morning.nadir.clone() },
+        uSunColor: { value: morning.sunColor.clone() },
+        uStarStrength: { value: morning.starStrength },
+        uAuroraStrength: { value: morning.auroraStrength },
       },
       side: THREE.BackSide,
       depthWrite: false,
@@ -279,15 +501,18 @@ export class Environment {
 
     // 3. Multi-layered drifting cloud sea below the course (y = -16 to -38)
     this.cloudSeaMesh = this.createCloudSea(densityScale);
+    this.cloudSeaMaterial = this.cloudSeaMesh.material as THREE.MeshLambertMaterial;
     this.root.add(this.cloudSeaMesh);
 
     // 4. Distant horizon cumulus ring
     this.horizonCloudMesh = this.createHorizonClouds(densityScale);
+    this.horizonCloudMaterial = this.horizonCloudMesh.material as THREE.MeshLambertMaterial;
     this.updateHorizonClouds(0, { x: 0, y: 0, z: 0 });
     this.root.add(this.horizonCloudMesh);
 
-    // 5. Subtle sunlit floating motes around the player
+    // 5. Subtle sunlit floating motes around the player (transition into fireflies in twilight/aurora)
     this.moteMesh = this.createSunlitMotes(densityScale);
+    this.moteMaterial = this.moteMesh.material as THREE.MeshBasicMaterial;
     this.root.add(this.moteMesh);
 
     // 6. Pooled InstancedMesh particle systems
@@ -314,7 +539,7 @@ export class Environment {
       transparent: true,
       opacity: 0.95,
     });
-    this.sparklePool = this.createParticlePool(sparkleGeo, sparkleMat, 120, 'sparkle');
+    this.sparklePool = this.createParticlePool(sparkleGeo, sparkleMat, 180, 'sparkle');
 
     const confettiGeo = new THREE.BoxGeometry(0.145, 0.022, 0.088);
     const confettiMat = new THREE.MeshStandardMaterial({
@@ -662,6 +887,122 @@ export class Environment {
     }
   }
 
+  public setBiomeProgress(distanceMeters: number): SkyBiomeInfo {
+    const d = Math.max(0, Number.isFinite(distanceMeters) ? distanceMeters : 0);
+
+    let fromIdx = 0;
+    let toIdx = 0;
+    let t = 0;
+
+    if (d < 180) {
+      fromIdx = 0;
+      toIdx = 0;
+      t = 0;
+    } else if (d < 310) {
+      fromIdx = 0;
+      toIdx = 1;
+      t = smoothstep01((d - 180) / 130);
+    } else if (d < 520) {
+      fromIdx = 1;
+      toIdx = 1;
+      t = 0;
+    } else if (d < 680) {
+      fromIdx = 1;
+      toIdx = 2;
+      t = smoothstep01((d - 520) / 160);
+    } else if (d < 900) {
+      fromIdx = 2;
+      toIdx = 2;
+      t = 0;
+    } else if (d < 1080) {
+      fromIdx = 2;
+      toIdx = 3;
+      t = smoothstep01((d - 900) / 180);
+    } else {
+      fromIdx = 3;
+      toIdx = 3;
+      t = 0;
+    }
+
+    const a = BIOME_PRESETS[fromIdx];
+    const b = BIOME_PRESETS[toIdx];
+    const uniforms = this.skyMaterial.uniforms;
+
+    (uniforms.uZenith.value as THREE.Color).lerpColors(a.zenith, b.zenith, t);
+    (uniforms.uMidSky.value as THREE.Color).lerpColors(a.midSky, b.midSky, t);
+    (uniforms.uHorizon.value as THREE.Color).lerpColors(a.horizon, b.horizon, t);
+    (uniforms.uNadir.value as THREE.Color).lerpColors(a.nadir, b.nadir, t);
+    (uniforms.uSunColor.value as THREE.Color).lerpColors(a.sunColor, b.sunColor, t);
+    uniforms.uStarStrength.value = a.starStrength + (b.starStrength - a.starStrength) * t;
+    uniforms.uAuroraStrength.value = a.auroraStrength + (b.auroraStrength - a.auroraStrength) * t;
+
+    this.sceneFog.color.lerpColors(a.fogColor, b.fogColor, t);
+    this.sceneBgColor.lerpColors(a.bgColor, b.bgColor, t);
+
+    this.sunLight.color.lerpColors(a.sunLightColor, b.sunLightColor, t);
+    this.sunLight.intensity =
+      a.sunLightIntensity + (b.sunLightIntensity - a.sunLightIntensity) * t;
+
+    this.hemiLight.color.lerpColors(a.hemiSkyColor, b.hemiSkyColor, t);
+    this.hemiLight.groundColor.lerpColors(a.hemiGroundColor, b.hemiGroundColor, t);
+    this.hemiLight.intensity = a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t;
+
+    this.rimLight.color.lerpColors(a.rimLightColor, b.rimLightColor, t);
+    this.rimLight.intensity = a.rimIntensity + (b.rimIntensity - a.rimIntensity) * t;
+
+    this.cloudSeaMaterial.emissive.lerpColors(a.cloudEmissive, b.cloudEmissive, t);
+    this.horizonCloudMaterial.emissive.lerpColors(
+      a.horizonCloudEmissive,
+      b.horizonCloudEmissive,
+      t,
+    );
+
+    this.moteMaterial.color.lerpColors(a.moteColor, b.moteColor, t);
+    this.moteMaterial.opacity = a.moteOpacity + (b.moteOpacity - a.moteOpacity) * t;
+    this.moteScaleMul = a.moteScaleMul + (b.moteScaleMul - a.moteScaleMul) * t;
+    this.fireflyFactor = a.fireflyFactor + (b.fireflyFactor - a.fireflyFactor) * t;
+
+    return getSkyBiomeForDistance(d);
+  }
+
+  public spawnFeverTrail(pos: Vec3): void {
+    const feverColors = [0xffe866, 0xffc82e, 0xfff8cc, 0xffa61f];
+    const count = Math.random() < 0.5 ? 2 : 3;
+
+    for (let i = 0; i < count; i++) {
+      const { slot, index } = this.acquireSlot(this.sparklePool);
+      const angle = Math.random() * Math.PI * 2;
+      const spread = 0.16 + Math.random() * 0.28;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.34 + Math.random() * 0.24;
+      slot.x = pos.x + Math.cos(angle) * spread;
+      slot.y = pos.y + (Math.random() - 0.3) * 0.34;
+      slot.z = pos.z + Math.sin(angle) * spread;
+      slot.vx = Math.cos(angle) * (0.25 + Math.random() * 0.65);
+      slot.vy = 0.55 + Math.random() * 1.15;
+      slot.vz = Math.sin(angle) * (0.25 + Math.random() * 0.65);
+      slot.rx = Math.random() * Math.PI;
+      slot.ry = Math.random() * Math.PI;
+      slot.rz = Math.random() * Math.PI;
+      slot.vrx = (Math.random() - 0.5) * 10;
+      slot.vry = 6 + Math.random() * 6;
+      slot.vrz = (Math.random() - 0.5) * 10;
+      slot.baseScale = 0.55 + Math.random() * 0.65;
+      slot.gravity = 0.4;
+      slot.drag = 1.6;
+      slot.mode = 'sparkle';
+
+      this.tmpColor.setHex(feverColors[Math.floor(Math.random() * feverColors.length)]);
+      this.sparklePool.mesh.setColorAt(index, this.tmpColor);
+    }
+    this.sparklePool.dirty = true;
+    if (this.sparklePool.mesh.instanceColor) {
+      this.sparklePool.mesh.instanceColor.needsUpdate = true;
+    }
+  }
+
   public spawnCheckpointSparkles(pos: Vec3): void {
     const sparkleColors = [0xfff8b8, 0xffdc4a, 0xffb324, 0xffffff];
     const count = 28;
@@ -871,13 +1212,20 @@ export class Environment {
     // 4. Slowly drift distant horizon clouds anchored 1:1 to player XZ & altitude
     this.updateHorizonClouds(elapsed, playerPos);
 
-    // 5. Drift sunlit floating motes around the player
+    // 5. Drift sunlit floating motes (warm glowing fireflies in twilight/aurora)
+    const firefly = this.fireflyFactor;
+    const scaleMul = this.moteScaleMul;
     for (let i = 0; i < this.motes.length; i++) {
       const m = this.motes[i];
       const wx = playerPos.x + ((((m.ox + elapsed * 0.45 - playerPos.x) % 38) + 57) % 38 - 19);
       const wz = playerPos.z + ((((m.oz + elapsed * 0.25 - playerPos.z) % 38) + 57) % 38 - 19);
-      const wy = playerPos.y + m.oy + Math.sin(elapsed * m.speed + m.phase) * 0.65;
-      const pulse = m.scale * (0.65 + 0.35 * Math.sin(elapsed * 2.2 + m.phase));
+      const wy =
+        playerPos.y +
+        m.oy +
+        Math.sin(elapsed * (m.speed + firefly * 0.45) + m.phase) * (0.65 + firefly * 0.35);
+      const basePulse = 0.65 + 0.35 * Math.sin(elapsed * 2.2 + m.phase);
+      const fireflyBlink = 0.28 + 1.05 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * 3.8 + m.phase * 1.7), 2.0);
+      const pulse = m.scale * scaleMul * (basePulse * (1 - firefly) + fireflyBlink * firefly);
 
       this.dummy.position.set(wx, wy, wz);
       this.dummy.rotation.set(elapsed * 0.8 + m.phase, elapsed * 1.1, 0);

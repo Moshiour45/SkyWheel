@@ -1,20 +1,39 @@
 import * as THREE from 'three';
 import { SoundEngine } from './audio';
 import { FollowCamera } from './camera';
-import { MouseWheelCharacter } from './character';
+import { GhostCharacter, MouseWheelCharacter } from './character';
 import { createEndlessCourse } from './course';
 import { Environment } from './environment';
+import { getLeaderboard, submitLeaderboardScore } from './leaderboard';
 import { MobileControls, type MobileInputSnapshot } from './mobile';
 import { PhysicsWorld } from './physics';
+import {
+  copyShareText,
+  getDailySeedInfo,
+  loadGhostRun,
+  loadProfile,
+  recordRunProgress,
+  sampleGhostFrame,
+  saveGhostRun,
+  saveProfile,
+} from './progression';
 import { createGameTextures } from './textures';
 import {
   DEFAULT_PHYSICS_CONFIG,
+  type CosmeticLoadout,
   type EndlessCourseUpdateResult,
+  type GameMode,
   type GameOverStats,
   type GamePhase,
+  type GhostFrame,
+  type GhostRun,
   type InputState,
+  type LeaderboardScope,
   type PhysicsConfig,
+  type PlayerProfile,
   type ScorePopupVariant,
+  type SkyBiomeId,
+  type SkyBiomeInfo,
   type Vec3,
   type WheelPhysicsState,
 } from './types';
@@ -31,14 +50,24 @@ const GAP_HOP_BONUS_PTS = 35;
 const MILESTONE_BASE_PTS = 150;
 const WEDGE_BASE_PTS = 100;
 const PIN_BASE_PTS = 40;
+const STRIKE_BASE_PTS = 300;
+const BOOST_PAD_BASE_PTS = 25;
+const BOUNCE_PAD_BASE_PTS = 40;
+const CLOSE_CALL_BASE_PTS = 75;
 const TUMBLE_PENALTY_PTS = 150;
 
-const BEST_SCORE_STORAGE_KEY = 'skywheel_best_score';
-const BEST_DISTANCE_STORAGE_KEY = 'skywheel_best_distance';
+const GHOST_SAMPLE_INTERVAL_SEC = 0.2;
+const MAX_GHOST_FRAMES = 600;
+const EDGE_DANGER_HOLD_SEC = 0.55;
+const EDGE_DANGER_MIN_SPEED = 5.0;
+const CLOSE_CALL_COOLDOWN_SEC = 4.0;
+const FEVER_TRAIL_INTERVAL_SEC = 0.08;
 
 interface SkyWheelDebugHandle {
   getState: () => {
     phase: GamePhase;
+    mode: GameMode;
+    biomeId: SkyBiomeId;
     elapsedRunSec: number;
     score: number;
     bestScore: number;
@@ -46,10 +75,13 @@ interface SkyWheelDebugHandle {
     streakCount: number;
     streakMultiplier: number;
     peakMultiplier: number;
+    feverActive: boolean;
     distanceMeters: number;
     stepsCleared: number;
     wedgesCollected: number;
     pinsKnocked: number;
+    strikes: number;
+    closeCalls: number;
     tumbles: number;
     zoneName: string;
     tier: number;
@@ -60,6 +92,7 @@ interface SkyWheelDebugHandle {
       totalDisposedChunks: number;
     };
     isTouchActive: boolean;
+    profile: PlayerProfile;
     wheel: WheelPhysicsState;
     config: PhysicsConfig;
   };
@@ -78,25 +111,6 @@ interface SkyWheelDebugHandle {
 declare global {
   interface Window {
     __SKYWHEEL__?: SkyWheelDebugHandle;
-  }
-}
-
-function loadStoredNumber(key: string): number {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return 0;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveStoredNumber(key: string, value: number): void {
-  try {
-    window.localStorage.setItem(key, String(Math.max(0, Math.floor(value))));
-  } catch {
-    // Ignore storage quota or private-browsing restrictions
   }
 }
 
@@ -139,15 +153,25 @@ async function bootstrap(): Promise<void> {
   const textures = createGameTextures();
   const physics = await PhysicsWorld.create({ ...DEFAULT_PHYSICS_CONFIG });
 
-  // 2. Endless Procedural Course, Character, Follow Camera, Procedural Audio
+  // 2. Profile, Endless Procedural Course, Character, PB Ghost, Follow Camera, Procedural Audio
+  let profile: PlayerProfile = loadProfile();
+  let gameMode: GameMode = 'classic';
+  let dailyInfo = getDailySeedInfo();
+
   const course = createEndlessCourse(textures, physics);
   scene.add(course.group);
 
   const character = new MouseWheelCharacter(textures);
+  character.applyCosmetics(profile.loadout);
   scene.add(character.group);
+
+  const ghost = new GhostCharacter();
+  ghost.setVisible(false);
+  scene.add(ghost.group);
 
   const camera = new FollowCamera(canvas, initialSize.w / initialSize.h);
   const audio = new SoundEngine();
+  audio.setMusicEnabled(profile.musicEnabled);
 
   // 3. Mutable Run & Scoring State
   let phase: GamePhase = 'title';
@@ -156,9 +180,8 @@ async function bootstrap(): Promise<void> {
   let elapsedRunSec = 0;
 
   let score = 0;
-  let bestScore = loadStoredNumber(BEST_SCORE_STORAGE_KEY);
-  let bestDistance = loadStoredNumber(BEST_DISTANCE_STORAGE_KEY);
-  let runStartBestScore = bestScore;
+  let bestScore = profile.bestScore;
+  let bestDistance = profile.bestDistance;
 
   let streakCount = 0;
   let streakMultiplier = 1.0;
@@ -168,12 +191,15 @@ async function bootstrap(): Promise<void> {
   let stepsCleared = 0;
   let wedgesCollected = 0;
   let pinsKnocked = 0;
+  let strikes = 0;
+  let closeCalls = 0;
   let tumbles = 0;
 
   let currentZoneName = 'Start Plaza';
   let currentTier = 0;
   let highestTierReached = 0;
   let currentSegmentIndex = 0;
+  let currentBiome: SkyBiomeInfo = environment.setBiomeProgress(0);
 
   let lastSafePos: Vec3 = { ...course.startSpawnPos };
   let lastSafeYaw = course.startSpawnYaw;
@@ -184,9 +210,16 @@ async function bootstrap(): Promise<void> {
   let gameOverFallTimer = 0;
   let physicsAccumulator = 0;
   let lastCharge = 0;
+  let edgeDangerTimer = 0;
+  let closeCallCooldown = 0;
+  let feverTrailTimer = 0;
   let pendingTouchJumpRelease = false;
   let lastTouchActive = mobile.isTouchActive();
   let wheelState: WheelPhysicsState = physics.getState();
+
+  let activeGhostRun: GhostRun | null = null;
+  let recordedFrames: GhostFrame[] = [];
+  let ghostRecordTimer = 0;
 
   const keys = {
     forward: false,
@@ -250,6 +283,36 @@ async function bootstrap(): Promise<void> {
   // Forward-declared UI reference so callbacks & helpers can interact cleanly
   let ui!: GameUI;
 
+  function getCurrentSeed(): number | undefined {
+    return gameMode === 'daily' ? dailyInfo.seed : undefined;
+  }
+
+  function getCurrentGhostSeedKey(): string {
+    return gameMode === 'daily' ? dailyInfo.dateKey : 'classic';
+  }
+
+  function getActiveBestScore(): number {
+    if (gameMode === 'daily') {
+      return profile.dailyBestDate === dailyInfo.dateKey
+        ? profile.dailyBestScore
+        : 0;
+    }
+    return profile.bestScore;
+  }
+
+  function recordGhostFrame(): void {
+    if (recordedFrames.length >= MAX_GHOST_FRAMES) return;
+    recordedFrames.push({
+      t: Number(elapsedRunSec.toFixed(2)),
+      x: Number(wheelState.position.x.toFixed(3)),
+      y: Number(wheelState.position.y.toFixed(3)),
+      z: Number(wheelState.position.z.toFixed(3)),
+      yaw: Number(wheelState.headingYaw.toFixed(3)),
+      spin: Number(wheelState.wheelSpinRad.toFixed(3)),
+      tilt: Number(wheelState.lateralTiltRad.toFixed(3)),
+    });
+  }
+
   function syncTouchMode(): void {
     const active = mobile.isTouchActive();
     if (active !== lastTouchActive) {
@@ -260,17 +323,6 @@ async function bootstrap(): Promise<void> {
 
   function syncMobileVisibility(): void {
     mobile.setVisible(phase === 'playing' && !ui.isTuningOpen());
-  }
-
-  function persistRecords(): void {
-    if (score > bestScore) {
-      bestScore = score;
-    }
-    if (furthestMeters > bestDistance) {
-      bestDistance = furthestMeters;
-    }
-    saveStoredNumber(BEST_SCORE_STORAGE_KEY, bestScore);
-    saveStoredNumber(BEST_DISTANCE_STORAGE_KEY, bestDistance);
   }
 
   function addScore(points: number): void {
@@ -300,10 +352,24 @@ async function bootstrap(): Promise<void> {
     return projected.visible ? { x: projected.x, y: projected.y } : undefined;
   }
 
+  function awardCloseCall(pos: Vec3): void {
+    if (closeCallCooldown > 0 || phase !== 'playing') return;
+    closeCallCooldown = CLOSE_CALL_COOLDOWN_SEC;
+    edgeDangerTimer = 0;
+    closeCalls += 1;
+    incrementStreak();
+    const pts = Math.round(CLOSE_CALL_BASE_PTS * streakMultiplier);
+    addScore(pts);
+    audio.playCloseCall();
+    audio.playSqueak(0.7);
+    ui.showScorePopup(`CLOSE CALL! +${pts}`, 'bonus', projectWorldPopupPos(pos));
+  }
+
   function resetRunMetrics(): void {
     elapsedRunSec = 0;
     score = 0;
-    runStartBestScore = bestScore;
+    bestScore = getActiveBestScore();
+    bestDistance = profile.bestDistance;
     streakCount = 0;
     streakMultiplier = 1.0;
     peakMultiplier = 1.0;
@@ -311,17 +377,25 @@ async function bootstrap(): Promise<void> {
     stepsCleared = 0;
     wedgesCollected = 0;
     pinsKnocked = 0;
+    strikes = 0;
+    closeCalls = 0;
     tumbles = 0;
     currentZoneName = 'Start Plaza';
     currentTier = 0;
     highestTierReached = 0;
     currentSegmentIndex = 0;
+    currentBiome = environment.setBiomeProgress(0);
     stumbleTimer = 0;
     forcedTumble = false;
     forcedGameOver = false;
     gameOverFallTimer = 0;
     lastCharge = 0;
+    edgeDangerTimer = 0;
+    closeCallCooldown = 0;
+    feverTrailTimer = 0;
     physicsAccumulator = 0;
+    recordedFrames = [];
+    ghostRecordTimer = 0;
   }
 
   function placeAtStartPlaza(): void {
@@ -333,6 +407,7 @@ async function bootstrap(): Promise<void> {
     physics.respawn(course.startSpawnPos, course.startSpawnYaw);
     wheelState = physics.getState();
     character.reset();
+    character.setFever(false);
     camera.resetBehind(course.startSpawnYaw, course.startSpawnPos);
   }
 
@@ -347,6 +422,9 @@ async function bootstrap(): Promise<void> {
     streakMultiplier = 1.0;
     tumbles += 1;
     lastCharge = 0;
+    edgeDangerTimer = 0;
+    feverTrailTimer = 0;
+    character.setFever(false);
 
     keys.jumpHeld = false;
     keys.jumpJustReleased = false;
@@ -374,14 +452,51 @@ async function bootstrap(): Promise<void> {
     forcedTumble = false;
     gameOverFallTimer = 0;
     lastCharge = 0;
+    edgeDangerTimer = 0;
+    feverTrailTimer = 0;
+    character.setFever(false);
+
+    recordGhostFrame();
+    const seedKey = getCurrentGhostSeedKey();
+    if (score > (activeGhostRun?.score ?? 0) && recordedFrames.length >= 5) {
+      const nextGhost: GhostRun = {
+        mode: gameMode,
+        seedKey,
+        score,
+        distanceMeters: furthestMeters,
+        frames: recordedFrames,
+      };
+      saveGhostRun(nextGhost);
+      activeGhostRun = nextGhost;
+    }
+    ghost.setVisible(false);
 
     clearInputKeys();
     mobile.reset();
     syncMobileVisibility();
     camera.exitPointerLock();
 
-    persistRecords();
-    const isNewBest = bestScore > 0 && bestScore > runStartBestScore;
+    const progressResult = recordRunProgress(profile, {
+      score,
+      distanceMeters: furthestMeters,
+      wedges: wedgesCollected,
+      strikes,
+      mode: gameMode,
+      dateKey: dailyInfo.dateKey,
+    });
+    profile = progressResult.profile;
+    saveProfile(profile);
+    bestScore = Math.max(score, getActiveBestScore());
+    bestDistance = profile.bestDistance;
+    ui.syncProfile(profile);
+
+    void submitLeaderboardScore({
+      tag: profile.nickname,
+      score,
+      distanceMeters: furthestMeters,
+      mode: gameMode,
+      dateKey: dailyInfo.dateKey,
+    }).catch(() => {});
 
     audio.playGameOver();
     environment.spawnCheeseCrumbs(pos, 26, 1.25);
@@ -390,7 +505,7 @@ async function bootstrap(): Promise<void> {
     const stats: GameOverStats = {
       score,
       bestScore,
-      isNewBest,
+      isNewBest: progressResult.isNewBest,
       distanceMeters: furthestMeters,
       stepsCleared,
       wedgesCollected,
@@ -400,6 +515,12 @@ async function bootstrap(): Promise<void> {
       peakMultiplier,
       zoneName: currentZoneName,
       tier: currentTier,
+      mode: gameMode,
+      dailyLabel: dailyInfo.label,
+      strikes,
+      closeCalls,
+      newlyUnlocked: progressResult.newlyUnlocked,
+      biomeName: currentBiome.name,
     };
     ui.showGameOver(stats);
   }
@@ -407,6 +528,7 @@ async function bootstrap(): Promise<void> {
   function processCourseUpdate(
     result: EndlessCourseUpdateResult,
     awardPoints: boolean,
+    dt: number,
   ): void {
     currentZoneName = result.tierInfo.name;
     currentTier = result.tierInfo.tier;
@@ -501,21 +623,93 @@ async function bootstrap(): Promise<void> {
       audio.playPinStrike();
       ui.showScorePopup(`+${pts} 🎳`, 'positive', projectWorldPopupPos(pin.worldPos));
     }
+
+    // 6. Bowling strikes (all 6 pins on an alley knocked! +300 * multiplier)
+    for (let i = 0; i < result.newStrikes.length; i++) {
+      const strike = result.newStrikes[i];
+      strikes += 1;
+      incrementStreak();
+      const pts = Math.round(STRIKE_BASE_PTS * streakMultiplier);
+      addScore(pts);
+      audio.playStrike();
+      environment.spawnVictoryConfetti(strike.worldPos);
+      camera.triggerStrikePunch();
+      ui.showBanner(`STRIKE! All 6 Pins! • +${pts} pts`, 'strike', 2200);
+      ui.showScorePopup(
+        `STRIKE! +${pts}`,
+        'bonus',
+        projectWorldPopupPos(strike.worldPos),
+      );
+    }
+
+    // 7. Butter Boost Pads (+25 * multiplier + speed slick!)
+    for (let i = 0; i < result.boostPadHits.length; i++) {
+      const hit = result.boostPadHits[i];
+      physics.applyBoostPad(hit.dirYaw);
+      audio.playBoostPad();
+      const pts = Math.round(BOOST_PAD_BASE_PTS * streakMultiplier);
+      addScore(pts);
+      environment.spawnCheeseCrumbs(hit.worldPos, 10, 0.9);
+      environment.spawnCheckpointSparkles(hit.worldPos);
+      ui.showScorePopup(
+        `BUTTER BOOST! +${pts}`,
+        'bonus',
+        projectWorldPopupPos(hit.worldPos),
+      );
+    }
+
+    // 8. Trampoline Cracker Bounce Pads (+40 * multiplier + launch!)
+    for (let i = 0; i < result.bouncePadHits.length; i++) {
+      const hit = result.bouncePadHits[i];
+      physics.applyBouncePad(hit.impulse);
+      audio.playBouncePad();
+      audio.playSqueak(0.9);
+      const pts = Math.round(BOUNCE_PAD_BASE_PTS * streakMultiplier);
+      addScore(pts);
+      environment.spawnDustPuff(hit.worldPos, 14);
+      ui.showScorePopup(
+        `CRACKER BOUNCE! +${pts}`,
+        'bonus',
+        projectWorldPopupPos(hit.worldPos),
+      );
+    }
+
+    // 9. Edge-Rider Close-Call Bonus (grounded near narrow edge at speed >= 5.0 for 0.55s)
+    if (
+      result.nearEdgeDanger &&
+      wheelState.grounded &&
+      wheelState.speed > EDGE_DANGER_MIN_SPEED &&
+      closeCallCooldown <= 0
+    ) {
+      edgeDangerTimer += dt;
+      if (edgeDangerTimer >= EDGE_DANGER_HOLD_SEC) {
+        awardCloseCall(wheelState.position);
+      }
+    } else {
+      edgeDangerTimer = Math.max(0, edgeDangerTimer - dt * 2);
+    }
   }
 
   function startRun(resetCourseChunks: boolean): void {
     audio.unlock();
+    dailyInfo = getDailySeedInfo();
     if (ui.isTuningOpen()) {
       ui.toggleTuningPanel(false);
     }
     if (resetCourseChunks) {
-      course.reset();
+      course.reset(getCurrentSeed());
     }
     resetRunMetrics();
     placeAtStartPlaza();
+
+    activeGhostRun = loadGhostRun(gameMode, getCurrentGhostSeedKey());
+    recordGhostFrame();
+    ghost.setVisible(Boolean(activeGhostRun && activeGhostRun.frames.length > 0));
+
     phase = 'playing';
     hasStartedOnce = true;
 
+    ui.setMode(gameMode, dailyInfo.label);
     ui.showPlaying();
     syncMobileVisibility();
     if (!mobile.isTouchActive()) {
@@ -525,9 +719,12 @@ async function bootstrap(): Promise<void> {
 
   function restartRun(): void {
     if (phase === 'title') return;
-    persistRecords();
     startRun(true);
-    ui.showBanner('New Endless Run!', 'info', 1400);
+    ui.showBanner(
+      gameMode === 'daily' ? `${dailyInfo.label} Restart!` : 'New Endless Run!',
+      'info',
+      1400,
+    );
   }
 
   function toggleMute(): void {
@@ -536,7 +733,17 @@ async function bootstrap(): Promise<void> {
     ui.setMuted(muted);
   }
 
-  // 4. Initialize UI with Live Tuning & Action Callbacks
+  function toggleMusic(): void {
+    audio.unlock();
+    const nextEnabled = !audio.isMusicEnabled();
+    audio.setMusicEnabled(nextEnabled);
+    profile = { ...profile, musicEnabled: nextEnabled };
+    saveProfile(profile);
+    ui.setMusicEnabled(nextEnabled);
+    ui.syncProfile(profile);
+  }
+
+  // 4. Initialize UI with Live Tuning, Modes, Wardrobe, Leaderboard & Share Callbacks
   ui = new GameUI(physics.getConfig(), {
     onPlay: () => {
       startRun(hasStartedOnce);
@@ -546,6 +753,9 @@ async function bootstrap(): Promise<void> {
     },
     onToggleMute: () => {
       toggleMute();
+    },
+    onToggleMusic: () => {
+      toggleMusic();
     },
     onConfigChange: (key: keyof PhysicsConfig, value: number) => {
       physics.updateConfig({ [key]: value });
@@ -562,6 +772,43 @@ async function bootstrap(): Promise<void> {
       }
       syncMobileVisibility();
     },
+    onModeChange: (nextMode: GameMode) => {
+      dailyInfo = getDailySeedInfo();
+      const changed = nextMode !== gameMode;
+      gameMode = nextMode;
+      ui.setMode(gameMode, dailyInfo.label);
+      if (changed && phase === 'title') {
+        course.reset(getCurrentSeed());
+        resetRunMetrics();
+        placeAtStartPlaza();
+        for (let i = 0; i < 6; i++) {
+          wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
+        }
+        character.update(FIXED_DT, 0, wheelState);
+        currentBiome = environment.setBiomeProgress(0);
+        ghost.setVisible(false);
+      }
+    },
+    onSelectCosmetic: (loadout: CosmeticLoadout) => {
+      profile = {
+        ...profile,
+        loadout: { ...loadout },
+      };
+      saveProfile(profile);
+      character.applyCosmetics(profile.loadout);
+      ui.syncProfile(profile);
+    },
+    onNicknameChange: (tag: string) => {
+      const cleaned = tag.trim().toUpperCase().slice(0, 8) || 'YOU';
+      profile = { ...profile, nickname: cleaned };
+      saveProfile(profile);
+      ui.syncProfile(profile);
+    },
+    onShareScore: (stats: GameOverStats) => copyShareText(stats),
+    onRequestLeaderboard: (scope: LeaderboardScope) => {
+      dailyInfo = getDailySeedInfo();
+      return getLeaderboard(scope, dailyInfo.dateKey);
+    },
   });
 
   // 5. Initial Placement at Start Plaza & Title Screen
@@ -569,7 +816,9 @@ async function bootstrap(): Promise<void> {
   lastTouchActive = mobile.isTouchActive();
   ui.setTouchMode(lastTouchActive);
   ui.setMuted(audio.isMuted());
-  ui.showTitle(bestScore, bestDistance);
+  ui.setMusicEnabled(profile.musicEnabled);
+  ui.setMode(gameMode, dailyInfo.label);
+  ui.showTitle(profile, gameMode, dailyInfo.label);
   syncMobileVisibility();
 
   // Settle initial wheel state cleanly onto Start Plaza deck before frame 1
@@ -719,6 +968,8 @@ async function bootstrap(): Promise<void> {
     window.__SKYWHEEL__ = {
       getState: () => ({
         phase,
+        mode: gameMode,
+        biomeId: currentBiome.id,
         elapsedRunSec,
         score,
         bestScore,
@@ -726,16 +977,20 @@ async function bootstrap(): Promise<void> {
         streakCount,
         streakMultiplier,
         peakMultiplier,
+        feverActive: phase === 'playing' && streakMultiplier >= 3.0,
         distanceMeters: furthestMeters,
         stepsCleared,
         wedgesCollected,
         pinsKnocked,
+        strikes,
+        closeCalls,
         tumbles,
         zoneName: currentZoneName,
         tier: currentTier,
         segmentIndex: currentSegmentIndex,
         courseStats: course.getStats(),
         isTouchActive: mobile.isTouchActive(),
+        profile,
         wheel: physics.getState(),
         config: physics.getConfig(),
       }),
@@ -822,6 +1077,10 @@ async function bootstrap(): Promise<void> {
       camera.camera.lookAt(titleLookTarget);
     } else if (phase === 'playing') {
       elapsedRunSec += frameDt;
+      if (closeCallCooldown > 0) {
+        closeCallCooldown = Math.max(0, closeCallCooldown - frameDt);
+      }
+
       const touch = mobile.consumeInput();
       if (touch.jumpJustReleased) {
         pendingTouchJumpRelease = true;
@@ -844,6 +1103,10 @@ async function bootstrap(): Promise<void> {
           audio.playHop(lastCharge);
           environment.spawnDustPuff(wheelState.position, 8);
           lastCharge = 0;
+        }
+
+        if (wheelState.justClosedCallTilt) {
+          awardCloseCall(wheelState.position);
         }
 
         if (wheelState.landingImpact > 2.0) {
@@ -905,7 +1168,7 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Stream & evaluate endless course chunks, steps, milestones, wedges & pins
+    // Stream & evaluate endless course chunks, steps, milestones, wedges, pins & obstacles
     const courseResult = course.update(
       frameDt,
       totalElapsed,
@@ -913,7 +1176,36 @@ async function bootstrap(): Promise<void> {
       phase === 'playing' && wheelState.grounded,
     );
     if (phase === 'playing' || phase === 'stumbling') {
-      processCourseUpdate(courseResult, phase === 'playing');
+      processCourseUpdate(courseResult, phase === 'playing', frameDt);
+    }
+
+    // Dynamic Sky Biomes (smooth shader/light transition + celebratory shift banner)
+    const nextBiome = environment.setBiomeProgress(phase === 'title' ? 0 : furthestMeters);
+    if (nextBiome.id !== currentBiome.id) {
+      currentBiome = nextBiome;
+      if (phase === 'playing') {
+        audio.playBiomeShift();
+        ui.showBanner(`Entering ${nextBiome.name}!`, 'biome', 2400);
+        environment.spawnCheckpointSparkles(wheelState.position);
+      }
+    }
+
+    // Personal Best Ghost recording (5Hz) & playback
+    if (phase === 'playing' || phase === 'stumbling') {
+      ghostRecordTimer += frameDt;
+      if (ghostRecordTimer >= GHOST_SAMPLE_INTERVAL_SEC) {
+        ghostRecordTimer -= GHOST_SAMPLE_INTERVAL_SEC;
+        recordGhostFrame();
+      }
+      if (activeGhostRun && activeGhostRun.frames.length > 0) {
+        const ghostFrame = sampleGhostFrame(activeGhostRun, elapsedRunSec);
+        ghost.setVisible(ghostFrame !== null);
+        ghost.update(ghostFrame, totalElapsed);
+      } else {
+        ghost.setVisible(false);
+      }
+    } else {
+      ghost.setVisible(false);
     }
 
     // Build character visual state (preserve forced QA animation flags if needed)
@@ -946,6 +1238,18 @@ async function bootstrap(): Promise<void> {
       };
     }
 
+    const feverActive = phase === 'playing' && streakMultiplier >= 3.0;
+    character.setFever(feverActive);
+    if (feverActive) {
+      feverTrailTimer += frameDt;
+      if (feverTrailTimer >= FEVER_TRAIL_INTERVAL_SEC) {
+        feverTrailTimer -= FEVER_TRAIL_INTERVAL_SEC;
+        environment.spawnFeverTrail(wheelState.position);
+      }
+    } else {
+      feverTrailTimer = 0;
+    }
+
     character.update(frameDt, totalElapsed, characterState);
     environment.update(frameDt, totalElapsed, wheelState.position);
 
@@ -954,7 +1258,7 @@ async function bootstrap(): Promise<void> {
       phase === 'stumbling' ||
       (phase === 'gameover' && gameOverFallTimer < GAMEOVER_FALL_SIM_SEC)
     ) {
-      camera.update(frameDt, characterState, phase === 'playing');
+      camera.update(frameDt, characterState, phase === 'playing', feverActive);
     }
 
     const isActivelyPlaying = phase === 'playing';
@@ -964,6 +1268,12 @@ async function bootstrap(): Promise<void> {
       isActivelyPlaying ? wheelState.speed : 0,
       isActivelyPlaying && wheelState.grounded,
       isActivelyPlaying ? wheelState.chargeRatio : 0,
+    );
+    audio.updateMusic(
+      frameDt,
+      phase === 'playing' || phase === 'stumbling',
+      streakMultiplier,
+      phase === 'stumbling',
     );
 
     // Project mouse head position to screen for the floating radial jump gauge
@@ -991,6 +1301,11 @@ async function bootstrap(): Promise<void> {
       chargeRatio: isActivelyPlaying ? wheelState.chargeRatio : 0,
       grounded: wheelState.grounded,
       jumpGaugeScreenPos,
+      mode: gameMode,
+      biomeName: currentBiome.name,
+      biomeId: currentBiome.id,
+      dailyLabel: dailyInfo.label,
+      feverActive,
     });
 
     renderer.render(scene, camera.camera);

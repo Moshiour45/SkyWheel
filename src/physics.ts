@@ -30,6 +30,9 @@ const MAX_SUBSTEP_DT = 1 / 120;
 const STEER_RAMP_IN_RATE = 16.0;
 const STEER_RETURN_RATE = 20.0;
 const RECOVERY_GRACE_DURATION = 0.75;
+const CLOSE_CALL_ARM_RAD = 38 * DEG2RAD;
+const CLOSE_CALL_RECOVER_RAD = 15 * DEG2RAD;
+const CLOSE_CALL_COOLDOWN = 3.5;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -128,6 +131,11 @@ export class PhysicsWorld {
   private recoveryProgress = 0;
   private recoveryGraceTimer = 0;
 
+  private butterSlickTimer = 0;
+  private closeCallTiltArmed = false;
+  private closeCallTiltCooldown = 0;
+  private justClosedCallTilt = false;
+
   private lastState: WheelPhysicsState;
 
   private constructor(world: RAPIER.World, config: PhysicsConfig) {
@@ -196,6 +204,28 @@ export class PhysicsWorld {
       desc.setRotation(rot);
     }
     return this.world.createCollider(desc);
+  }
+
+  addKinematicBox(
+    pos: Vec3,
+    halfExtents: Vec3,
+    rot?: Quat,
+    friction = 0.95,
+  ): { body: RAPIER.RigidBody; collider: RAPIER.Collider } {
+    const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+      pos.x,
+      pos.y,
+      pos.z,
+    );
+    if (rot) {
+      bodyDesc.setRotation(rot);
+    }
+    const body = this.world.createRigidBody(bodyDesc);
+    const colliderDesc = RAPIER.ColliderDesc.cuboid(halfExtents.x, halfExtents.y, halfExtents.z)
+      .setFriction(friction)
+      .setRestitution(0.04);
+    const collider = this.world.createCollider(colliderDesc, body);
+    return { body, collider };
   }
 
   addStaticCylinder(
@@ -314,6 +344,64 @@ export class PhysicsWorld {
     this.fallY = fallY;
   }
 
+  applyBoostPad(dirYaw: number, speedBoost = 5.5, slickDuration = 1.6): void {
+    if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky) return;
+    const linVel = this.wheelBody.linvel();
+    const fwdX = -Math.sin(dirYaw);
+    const fwdZ = -Math.cos(dirYaw);
+    let vx = linVel.x + fwdX * speedBoost;
+    let vz = linVel.z + fwdZ * speedBoost;
+    const maxBoostSpeed = Math.max(2, this.config.maxSpeed * 1.42);
+    const horizSpeed = Math.hypot(vx, vz);
+    if (horizSpeed > maxBoostSpeed) {
+      const scale = maxBoostSpeed / horizSpeed;
+      vx *= scale;
+      vz *= scale;
+    }
+    this.wheelBody.setLinvel({ x: vx, y: linVel.y, z: vz }, true);
+    this.wheelBody.wakeUp();
+    this.butterSlickTimer = Math.max(this.butterSlickTimer, slickDuration);
+    this.lastState.butterSlickTimer = this.butterSlickTimer;
+  }
+
+  applyBouncePad(impulse = 15.8): void {
+    if (this.isWipedOut || this.inStumbleRecovery || this.fellFromSky) return;
+    const linVel = this.wheelBody.linvel();
+    const mass = this.wheelBody.mass();
+
+    if (linVel.y < 0) {
+      this.wheelBody.setLinvel({ x: linVel.x, y: 0, z: linVel.z }, true);
+    }
+
+    const fwdX = -Math.sin(this.headingYaw);
+    const fwdZ = -Math.cos(this.headingYaw);
+    const fwdSpeed = linVel.x * fwdX + linVel.z * fwdZ;
+    const forwardCarrySpeed =
+      fwdSpeed >= -1.0
+        ? clamp((this.config.maxSpeed - fwdSpeed) * 0.24 + 0.9, 0.7, 2.4)
+        : 0.6;
+
+    this.wheelBody.applyImpulse(
+      {
+        x: fwdX * forwardCarrySpeed * mass,
+        y: impulse * mass,
+        z: fwdZ * forwardCarrySpeed * mass,
+      },
+      true,
+    );
+    this.wheelBody.wakeUp();
+
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.chargeTime = 0;
+    this.chargeRatio = 0;
+    this.grounded = false;
+    this.postHopGrace = 0.12;
+    this.justHopped = true;
+    this.lastState.grounded = false;
+    this.lastState.justHopped = true;
+  }
+
   beginStumbleRecovery(durationSec: number): void {
     if (this.fellFromSky) return;
     this.inStumbleRecovery = true;
@@ -396,6 +484,7 @@ export class PhysicsWorld {
     this.jumpBufferTimer = 0;
     this.postHopGrace = 0;
     this.justHopped = false;
+    this.justClosedCallTilt = false;
     this.landingImpact = 0;
 
     this.mouseFacing = 1;
@@ -412,6 +501,9 @@ export class PhysicsWorld {
     this.stumbleElapsed = 0;
     this.recoveryProgress = 0;
     this.recoveryGraceTimer = RECOVERY_GRACE_DURATION;
+    this.butterSlickTimer = 0;
+    this.closeCallTiltArmed = false;
+    this.justClosedCallTilt = false;
 
     this.world.propagateModifiedBodyPositionsToColliders();
     this.world.updateSceneQueries();
@@ -444,6 +536,7 @@ export class PhysicsWorld {
     this.chargeRatio = 0;
     this.pendingJumpCharge = 0;
     this.justHopped = false;
+    this.justClosedCallTilt = false;
     this.landingImpact = 0;
 
     this.mouseFacing = 1;
@@ -460,6 +553,10 @@ export class PhysicsWorld {
     this.stumbleElapsed = 0;
     this.recoveryProgress = 0;
     this.recoveryGraceTimer = 0;
+    this.butterSlickTimer = 0;
+    this.closeCallTiltArmed = false;
+    this.closeCallTiltCooldown = 0;
+    this.justClosedCallTilt = false;
 
     this.world.propagateModifiedBodyPositionsToColliders();
     this.world.updateSceneQueries();
@@ -477,6 +574,7 @@ export class PhysicsWorld {
     this.world.timestep = subDt;
 
     this.justHopped = false;
+    this.justClosedCallTilt = false;
     this.landingImpact = 0;
 
     const canControl = !this.isWipedOut && !this.inStumbleRecovery && !this.fellFromSky;
@@ -567,6 +665,12 @@ export class PhysicsWorld {
     }
     if (this.recoveryGraceTimer > 0) {
       this.recoveryGraceTimer = Math.max(0, this.recoveryGraceTimer - dt);
+    }
+    if (this.butterSlickTimer > 0) {
+      this.butterSlickTimer = Math.max(0, this.butterSlickTimer - dt);
+    }
+    if (this.closeCallTiltCooldown > 0) {
+      this.closeCallTiltCooldown = Math.max(0, this.closeCallTiltCooldown - dt);
     }
 
     const groundHit = this.postHopGrace <= 0 && this.checkGround(pos, axleHoriz);
@@ -827,8 +931,12 @@ export class PhysicsWorld {
 
       // 3. Forward drive, reverse/brake, speed limit & non-holonomic momentum-preserving carving
       if (canJumpGround) {
-        const maxSpd = Math.max(2, this.config.maxSpeed);
-        const reverseMaxSpd = maxSpd * 0.62;
+        const slickActive = this.butterSlickTimer > 0;
+        const maxSpd = Math.max(2, this.config.maxSpeed * (slickActive ? 1.38 : 1.0));
+        const effectiveCarveGrip = slickActive
+          ? this.config.carveGrip * 0.55
+          : this.config.carveGrip;
+        const reverseMaxSpd = Math.max(2, this.config.maxSpeed) * 0.62;
         const chargeDriveScale = this.chargeRatio > 0.02 ? 0.78 : 1.0;
 
         if (moveInput > 0.01) {
@@ -921,7 +1029,7 @@ export class PhysicsWorld {
               fz += axleHoriz.z * centripetalForce;
 
               // Smoothly rotate any residual horizontal velocity slip toward heading while preserving cornering speed
-              const carveAlpha = 1 - Math.exp(-Math.max(0.5, this.config.carveGrip) * dt);
+              const carveAlpha = 1 - Math.exp(-Math.max(0.5, effectiveCarveGrip) * dt);
               const blendX = lerp(curDirX, targetDirX, carveAlpha);
               const blendZ = lerp(curDirZ, targetDirZ, carveAlpha);
               const blendLen = Math.hypot(blendX, blendZ);
@@ -936,13 +1044,13 @@ export class PhysicsWorld {
               }
             } else {
               // Harsh sideways impact/skid: controlled COM lateral slip damping
-              const latDamp = Math.min(this.config.carveGrip * 0.55, 6.0);
+              const latDamp = Math.min(effectiveCarveGrip * 0.55, 6.0);
               fx -= axleHoriz.x * lateralVel * mass * latDamp;
               fz -= axleHoriz.z * lateralVel * mass * latDamp;
             }
           } else {
             // Near-stationary lateral anti-creep damping
-            const latDamp = Math.min(this.config.carveGrip * 0.5, 4.5);
+            const latDamp = Math.min(effectiveCarveGrip * 0.5, 4.5);
             fx -= axleHoriz.x * lateralVel * mass * latDamp;
             fz -= axleHoriz.z * lateralVel * mass * latDamp;
           }
@@ -1079,6 +1187,28 @@ export class PhysicsWorld {
         this.tipTimer = Math.max(0, this.tipTimer - dt * 2.5);
       }
     }
+
+    // Close-call tilt save tracking: arm when grounded & |rollAngleRad| > 38 deg without tipping,
+    // emit 1-frame edge flag once |rollAngleRad| recovers < 15 deg while still grounded & upright.
+    if (this.fellFromSky || this.tippedOver || this.inStumbleRecovery || !this.grounded) {
+      this.closeCallTiltArmed = false;
+    } else {
+      const absPostRoll = Math.abs(postRollAngle);
+      if (
+        !this.closeCallTiltArmed &&
+        this.closeCallTiltCooldown <= 0 &&
+        this.recoveryGraceTimer <= 0 &&
+        absPostRoll > CLOSE_CALL_ARM_RAD
+      ) {
+        this.closeCallTiltArmed = true;
+      } else if (this.closeCallTiltArmed && absPostRoll < CLOSE_CALL_RECOVER_RAD) {
+        this.closeCallTiltArmed = false;
+        if (this.closeCallTiltCooldown <= 0) {
+          this.justClosedCallTilt = true;
+          this.closeCallTiltCooldown = CLOSE_CALL_COOLDOWN;
+        }
+      }
+    }
   }
 
   private checkGround(pos: Vec3, axleHoriz: Vec3): boolean {
@@ -1192,6 +1322,8 @@ export class PhysicsWorld {
       recoveryProgress: this.recoveryProgress,
       isWipedOut: this.isWipedOut,
       wipeoutReason: this.wipeoutReason,
+      butterSlickTimer: this.butterSlickTimer,
+      justClosedCallTilt: this.justClosedCallTilt,
     };
   }
 }

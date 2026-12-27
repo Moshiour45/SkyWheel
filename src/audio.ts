@@ -25,6 +25,12 @@ export class SoundEngine {
   private chargeFilter: BiquadFilterNode | null = null;
   private chargeGain: GainNode | null = null;
 
+  // Adaptive procedural music bus & scheduler state (~124 BPM, 16th-note grid)
+  private musicGain: GainNode | null = null;
+  private musicEnabled = true;
+  private musicStepAccum = 0;
+  private musicStepIndex = 0;
+
   private muted = false;
   private initialized = false;
   private smoothedSpeed = 0;
@@ -59,6 +65,64 @@ export class SoundEngine {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    if (this.ctx && this.musicGain && !enabled) {
+      const now = this.ctx.currentTime;
+      this.musicGain.gain.cancelScheduledValues(now);
+      this.musicGain.gain.setTargetAtTime(0, now, 0.04);
+    }
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.musicEnabled;
+  }
+
+  /**
+   * Adaptive procedural Web Audio music loop (~124 BPM cozy marimba / plucked-bass / shaker).
+   * - Layer 1 (1.0x+): warm plucked bass + soft chord stabs
+   * - Layer 2 (1.5x+): bouncy marimba melody
+   * - Layer 3 (2.5x-3.0x): bright sparkle arpeggio + shaker
+   * Smoothly ducks on stumbling and silences when muted or music disabled.
+   */
+  public updateMusic(
+    dt: number,
+    active: boolean,
+    multiplier: number,
+    stumbling: boolean,
+  ): void {
+    if (!this.isReady() || !this.ctx || !this.musicGain) return;
+
+    const now = this.ctx.currentTime;
+    if (!active || !this.musicEnabled || this.muted) {
+      this.musicGain.gain.setTargetAtTime(0, now, 0.08);
+      if (!active) {
+        this.musicStepAccum = 0;
+        this.musicStepIndex = 0;
+      }
+      return;
+    }
+
+    const targetVol = stumbling ? 0.2 : 0.72;
+    this.musicGain.gain.setTargetAtTime(targetVol, now, 0.11);
+
+    const safeDt = clamp(dt, 0, 0.08);
+    const stepSec = 60 / 124 / 4; // 124 BPM 16th-note (~0.12097s)
+    this.musicStepAccum += safeDt;
+
+    // Schedule at most 2 steps per frame to avoid bursts after tab throttling
+    let steps = 0;
+    while (this.musicStepAccum >= stepSec && steps < 2) {
+      this.musicStepAccum -= stepSec;
+      this.scheduleMusicStep(this.musicStepIndex, multiplier, now + 0.012 + steps * 0.02);
+      this.musicStepIndex = (this.musicStepIndex + 1) % 32;
+      steps++;
+    }
+    if (this.musicStepAccum > stepSec * 2) {
+      this.musicStepAccum = 0;
+    }
   }
 
   /**
@@ -806,6 +870,507 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Joyful cute mouse squeak scaled by excitement (0..1).
+   */
+  public playSqueak(excitement = 0.5): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const ex = clamp(excitement, 0, 1);
+    const baseFreq = 1650 + ex * 520;
+    const chirps =
+      ex > 0.55
+        ? [
+            { offset: 0, dur: 0.068, f0: baseFreq, fPeak: baseFreq * 1.48, amp: 0.085 + ex * 0.03 },
+            {
+              offset: 0.072,
+              dur: 0.075,
+              f0: baseFreq * 1.12,
+              fPeak: baseFreq * 1.68,
+              amp: 0.09 + ex * 0.035,
+            },
+          ]
+        : [{ offset: 0, dur: 0.078, f0: baseFreq, fPeak: baseFreq * 1.42, amp: 0.08 + ex * 0.03 }];
+
+    for (const c of chirps) {
+      const t = now + c.offset;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(c.f0, t);
+      osc.frequency.exponentialRampToValueAtTime(c.fPeak, t + c.dur * 0.55);
+      osc.frequency.exponentialRampToValueAtTime(c.f0 * 1.08, t + c.dur);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(c.amp, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + c.dur);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + c.dur + 0.015);
+    }
+  }
+
+  /**
+   * Zippy ascending whoosh + bright synth speed shimmer for butter boost pads.
+   */
+  public playBoostPad(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // Rising synth turbo sweep
+    const sweep = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    sweep.type = 'sawtooth';
+    sweep.frequency.setValueAtTime(240, now);
+    sweep.frequency.exponentialRampToValueAtTime(980, now + 0.24);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(3400, now + 0.22);
+    filter.Q.setValueAtTime(2.5, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.13, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+
+    sweep.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    sweep.start(now);
+    sweep.stop(now + 0.3);
+
+    // Bright dual chime sparkle (G5 -> D6)
+    const tones = [
+      { freq: 783.99, offset: 0.02, dur: 0.14 },
+      { freq: 1174.66, offset: 0.08, dur: 0.24 },
+    ];
+    for (const tone of tones) {
+      const t = now + tone.offset;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(tone.freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + tone.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + tone.dur + 0.02);
+    }
+
+    // Airy butter-slide whoosh
+    if (this.noiseBuffer) {
+      const whoosh = this.ctx.createBufferSource();
+      whoosh.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(600, now);
+      bp.frequency.exponentialRampToValueAtTime(2600, now + 0.22);
+      bp.Q.setValueAtTime(1.6, now);
+
+      const wg = this.ctx.createGain();
+      wg.gain.setValueAtTime(0.0001, now);
+      wg.gain.linearRampToValueAtTime(0.11, now + 0.03);
+      wg.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+      whoosh.connect(bp);
+      bp.connect(wg);
+      wg.connect(this.masterGain);
+      whoosh.start(now, Math.random() * 0.8, 0.27);
+    }
+  }
+
+  /**
+   * Juicy springy cracker trampoline bounce with playful upward pitch bend.
+   */
+  public playBouncePad(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // Elastic spring body sweep
+    const spring = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
+    const gain = this.ctx.createGain();
+
+    spring.type = 'triangle';
+    spring.frequency.setValueAtTime(165, now);
+    spring.frequency.exponentialRampToValueAtTime(590, now + 0.16);
+    spring.frequency.exponentialRampToValueAtTime(460, now + 0.3);
+
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(28, now);
+    lfoGain.gain.setValueAtTime(42, now);
+    lfoGain.gain.exponentialRampToValueAtTime(6, now + 0.28);
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(spring.frequency);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+    spring.connect(gain);
+    gain.connect(this.masterGain);
+    spring.start(now);
+    lfo.start(now);
+    spring.stop(now + 0.34);
+    lfo.stop(now + 0.34);
+
+    // Crisp upward pop transient
+    const pop = this.ctx.createOscillator();
+    const popGain = this.ctx.createGain();
+    pop.type = 'sine';
+    pop.frequency.setValueAtTime(340, now);
+    pop.frequency.exponentialRampToValueAtTime(920, now + 0.09);
+
+    popGain.gain.setValueAtTime(0.0001, now);
+    popGain.gain.linearRampToValueAtTime(0.14, now + 0.006);
+    popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+
+    pop.connect(popGain);
+    popGain.connect(this.masterGain);
+    pop.start(now);
+    pop.stop(now + 0.12);
+  }
+
+  /**
+   * Energetic bowling STRIKE scatter + celebratory major chord fanfare!
+   */
+  public playStrike(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    this.playPinStrike();
+    const now = this.ctx.currentTime;
+
+    // Triumphant celebratory chord stabs (C5 - E5 - G5 - C6)
+    const chord = [
+      { freq: 523.25, delay: 0.05, dur: 0.42, amp: 0.14 },
+      { freq: 659.25, delay: 0.095, dur: 0.42, amp: 0.14 },
+      { freq: 783.99, delay: 0.14, dur: 0.46, amp: 0.15 },
+      { freq: 1046.5, delay: 0.185, dur: 0.62, amp: 0.18 },
+    ];
+
+    for (const note of chord) {
+      const t = now + note.delay;
+      const osc = this.ctx.createOscillator();
+      const over = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(note.freq, t);
+
+      over.type = 'sine';
+      over.frequency.setValueAtTime(note.freq * 2, t);
+
+      const overMix = this.ctx.createGain();
+      overMix.gain.setValueAtTime(0.35, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(note.amp, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + note.dur);
+
+      osc.connect(gain);
+      over.connect(overMix);
+      overMix.connect(gain);
+      gain.connect(this.masterGain);
+
+      osc.start(t);
+      over.start(t);
+      osc.stop(t + note.dur + 0.03);
+      over.stop(t + note.dur + 0.03);
+    }
+  }
+
+  /**
+   * Crisp exhilarating near-miss tick + bright relief sparkle ding.
+   */
+  public playCloseCall(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // Quick breathless tension zip
+    const zip = this.ctx.createOscillator();
+    const zipGain = this.ctx.createGain();
+    zip.type = 'triangle';
+    zip.frequency.setValueAtTime(540, now);
+    zip.frequency.exponentialRampToValueAtTime(1120, now + 0.065);
+
+    zipGain.gain.setValueAtTime(0.0001, now);
+    zipGain.gain.linearRampToValueAtTime(0.11, now + 0.008);
+    zipGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+    zip.connect(zipGain);
+    zipGain.connect(this.masterGain);
+    zip.start(now);
+    zip.stop(now + 0.085);
+
+    // Bright relief sparkle (A5 -> E6)
+    const bells = [
+      { freq: 880.0, delay: 0.05, dur: 0.16, amp: 0.13 },
+      { freq: 1318.51, delay: 0.105, dur: 0.34, amp: 0.16 },
+    ];
+    for (const b of bells) {
+      const t = now + b.delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(b.freq, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(b.amp, t + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + b.dur);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + b.dur + 0.02);
+    }
+  }
+
+  /**
+   * Airy celestial swell + warm ascending pentatonic harp chime on sky biome transitions.
+   */
+  public playBiomeShift(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const harpNotes = [523.25, 587.33, 783.99, 880.0, 1046.5]; // C5 D5 G5 A5 C6
+
+    for (let i = 0; i < harpNotes.length; i++) {
+      const t = now + i * 0.075;
+      const freq = harpNotes[i];
+      const osc = this.ctx.createOscillator();
+      const shimmer = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const shimmerMix = this.ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+
+      shimmer.type = 'triangle';
+      shimmer.frequency.setValueAtTime(freq * 2, t);
+      shimmerMix.gain.setValueAtTime(0.22, t);
+
+      const dur = 0.45 + i * 0.08;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+      osc.connect(gain);
+      shimmer.connect(shimmerMix);
+      shimmerMix.connect(gain);
+      gain.connect(this.masterGain);
+
+      osc.start(t);
+      shimmer.start(t);
+      osc.stop(t + dur + 0.03);
+      shimmer.stop(t + dur + 0.03);
+    }
+
+    // Gentle airy breeze swell
+    if (this.noiseBuffer) {
+      const breeze = this.ctx.createBufferSource();
+      breeze.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(750, now);
+      bp.frequency.exponentialRampToValueAtTime(1850, now + 0.48);
+      bp.Q.setValueAtTime(1.8, now);
+
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.0001, now);
+      bg.gain.linearRampToValueAtTime(0.07, now + 0.16);
+      bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+
+      breeze.connect(bp);
+      bp.connect(bg);
+      bg.connect(this.masterGain);
+      breeze.start(now, Math.random() * 0.8, 0.6);
+    }
+  }
+
+  private scheduleMusicStep(step: number, multiplier: number, t: number): void {
+    if (!this.ctx || !this.musicGain) return;
+
+    // 4-chord 2-bar cozy progression: Cmaj7 (0-7), Am7 (8-15), Fmaj7 (16-23), G6 (24-31)
+    const chordIdx = Math.floor(step / 8);
+    const subStep = step % 8;
+
+    // Layer 1 (1.0x+): Warm plucked bass + soft chord pad stabs
+    const bassRoots = [130.81, 110.0, 87.31, 98.0]; // C3, A2, F2, G2
+    const bassFifths = [196.0, 164.81, 130.81, 146.83]; // G3, E3, C3, D3
+    if (subStep === 0 || subStep === 3 || subStep === 6) {
+      const freq = subStep === 3 ? bassFifths[chordIdx] : bassRoots[chordIdx];
+      this.playMusicPluckBass(freq, t, subStep === 0 ? 0.2 : 0.14);
+    }
+
+    if (subStep === 0) {
+      const chordDyads: readonly [number, number][] = [
+        [261.63, 329.63], // C4, E4
+        [220.0, 329.63], // A3, E4
+        [261.63, 349.23], // C4, F4
+        [293.66, 392.0], // D4, G4
+      ];
+      const [n1, n2] = chordDyads[chordIdx];
+      this.playMusicPadNote(n1, t, 0.42, 0.042);
+      this.playMusicPadNote(n2, t, 0.42, 0.036);
+    }
+
+    // Layer 2 (1.5x+): Bouncy playful marimba melody
+    if (multiplier >= 1.5) {
+      // 32-step sunny pentatonic marimba motif (0 = rest)
+      const melody: readonly number[] = [
+        523.25, 0, 659.25, 0, 783.99, 0, 659.25, 587.33,
+        523.25, 0, 440.0, 0, 523.25, 0, 659.25, 0,
+        698.46, 0, 659.25, 0, 587.33, 0, 523.25, 440.0,
+        587.33, 0, 659.25, 0, 783.99, 0, 880.0, 0,
+      ];
+      const noteFreq = melody[step];
+      if (noteFreq > 0) {
+        const layer2Amp = multiplier >= 2.0 ? 0.088 : 0.068;
+        this.playMusicMarimba(noteFreq, t, layer2Amp);
+      }
+    }
+
+    // Layer 3 (2.5x - 3.0x): Bright sparkle arpeggio + crisp soft shaker
+    if (multiplier >= 2.5) {
+      const isFever = multiplier >= 3.0;
+      const arpScale: readonly number[] = [
+        1046.5, 1318.51, 1567.98, 1318.51, // C6 E6 G6 E6
+        880.0, 1046.5, 1318.51, 1046.5,    // A5 C6 E6 C6
+        1046.5, 1396.91, 1567.98, 1396.91, // C6 F6 G6 F6
+        1174.66, 1567.98, 1760.0, 1567.98, // D6 G6 A6 G6
+      ];
+      if (step % 2 === 0) {
+        const arpFreq = arpScale[(step >> 1) % arpScale.length];
+        this.playMusicSparkle(arpFreq, t, isFever ? 0.06 : 0.044);
+      }
+
+      // Soft shaker on off-beats (and light ghost hits at 3.0x Fever)
+      if (subStep === 2 || subStep === 6) {
+        this.playMusicShaker(t, isFever ? 0.05 : 0.038);
+      } else if (isFever && (subStep === 4 || subStep === 7)) {
+        this.playMusicShaker(t, 0.022);
+      }
+    }
+  }
+
+  private playMusicPluckBass(freq: number, t: number, dur: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    const lp = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, t);
+
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(480, t);
+    lp.frequency.exponentialRampToValueAtTime(210, t + dur);
+
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(0.115, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(this.musicGain);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  private playMusicPadNote(freq: number, t: number, dur: number, amp: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(amp, t + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+    osc.connect(gain);
+    gain.connect(this.musicGain);
+    osc.start(t);
+    osc.stop(t + dur + 0.03);
+  }
+
+  private playMusicMarimba(freq: number, t: number, amp: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const fund = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    fund.type = 'sine';
+    fund.frequency.setValueAtTime(freq, t);
+
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(amp, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+
+    fund.connect(gain);
+    gain.connect(this.musicGain);
+    fund.start(t);
+    fund.stop(t + 0.18);
+
+    const over = this.ctx.createOscillator();
+    const overGain = this.ctx.createGain();
+    over.type = 'triangle';
+    over.frequency.setValueAtTime(freq * 2, t);
+    overGain.gain.setValueAtTime(0.0001, t);
+    overGain.gain.linearRampToValueAtTime(amp * 0.35, t + 0.004);
+    overGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.065);
+    over.connect(overGain);
+    overGain.connect(this.musicGain);
+    over.start(t);
+    over.stop(t + 0.08);
+  }
+
+  private playMusicSparkle(freq: number, t: number, amp: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(amp, t + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
+
+    osc.connect(gain);
+    gain.connect(this.musicGain);
+    osc.start(t);
+    osc.stop(t + 0.15);
+  }
+
+  private playMusicShaker(t: number, amp: number): void {
+    if (!this.ctx || !this.musicGain || !this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(4800, t);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(amp, t + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.042);
+
+    src.connect(hp);
+    hp.connect(gain);
+    gain.connect(this.musicGain);
+    src.start(t, Math.random() * 0.8, 0.05);
+  }
+
   private isReady(): boolean {
     return this.initialized && this.ctx !== null && this.ctx.state === 'running';
   }
@@ -833,6 +1398,11 @@ export class SoundEngine {
       masterGain.gain.setValueAtTime(this.muted ? 0 : 0.85, ctx.currentTime);
       masterGain.connect(compressor);
       this.masterGain = masterGain;
+
+      const musicGain = ctx.createGain();
+      musicGain.gain.setValueAtTime(0, ctx.currentTime);
+      musicGain.connect(masterGain);
+      this.musicGain = musicGain;
 
       // Generate warm filtered noise buffer (2 seconds seamless loop)
       this.noiseBuffer = this.createWarmNoiseBuffer(ctx, 2.0);

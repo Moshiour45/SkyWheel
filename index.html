@@ -28,10 +28,10 @@
         class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-4"
       >
         <div
-          class="title-card max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-amber-300/35 bg-slate-950/80 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.55)] ring-1 ring-amber-400/20 backdrop-blur-xl sm:p-8"
+          class="title-card max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-amber-300/35 bg-slate-950/82 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.55)] ring-1 ring-amber-400/20 backdrop-blur-xl sm:p-7"
         >
           <div
-            class="mb-2 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-3 sm:px-3.5 sm:text-xs"
+            class="mb-2 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-2.5 sm:px-3.5 sm:text-xs"
           >
             <span>🧀</span>
             <span>Endless 3D Balance Platformer</span>
@@ -41,10 +41,36 @@
           >
             SkyWheel
           </h1>
-          <p class="mx-auto mt-2 max-w-md text-xs leading-relaxed text-amber-100/85 sm:mt-3 sm:text-sm">
+          <p class="mx-auto mt-2 max-w-md text-xs leading-relaxed text-amber-100/85 sm:mt-2.5 sm:text-sm">
             Roll endlessly across the sky as the wooden course gets harder. Tumbling off the cheese
             wheel costs points — only falling from the sky ends your run!
           </p>
+
+          <!-- Mode Selector: Classic vs Daily Skyway -->
+          <div
+            class="mt-3.5 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-1.5"
+            role="group"
+            aria-label="Game Mode"
+          >
+            <button
+              id="mode-classic-btn"
+              type="button"
+              class="mode-pill-btn mode-active flex min-h-[40px] cursor-pointer flex-col items-center justify-center rounded-xl border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80 hover:text-amber-100 sm:text-sm"
+            >
+              <span>☀️ Classic Skyway</span>
+              <span class="text-[10px] font-semibold tracking-normal opacity-75">Endless Random</span>
+            </button>
+            <button
+              id="mode-daily-btn"
+              type="button"
+              class="mode-pill-btn flex min-h-[40px] cursor-pointer flex-col items-center justify-center rounded-xl border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80 hover:text-amber-100 sm:text-sm"
+            >
+              <span>📅 Daily Skyway</span>
+              <span id="mode-daily-label" class="text-[10px] font-semibold tracking-normal opacity-75">
+                Daily #1
+              </span>
+            </button>
+          </div>
 
           <div
             id="title-best-score"
@@ -55,7 +81,7 @@
 
           <div
             id="controls-grid"
-            class="controls-grid mt-4 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-5 sm:grid-cols-2 sm:gap-2.5 sm:p-4 sm:text-sm"
+            class="controls-grid mt-3.5 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-4 sm:grid-cols-2 sm:gap-2.5 sm:p-3.5 sm:text-sm"
           >
             <div class="flex items-center gap-2">
               <kbd class="kbd-badge shrink-0">Mouse</kbd>
@@ -83,12 +109,32 @@
 
           <button
             id="play-btn"
-            class="mt-4 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-6 sm:w-auto sm:min-w-56 sm:py-3.5"
+            class="mt-4 inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-5 sm:w-auto sm:min-w-56 sm:py-3.5"
           >
             Click to Roll
           </button>
 
-          <p id="title-shortcuts-hint" class="mt-3 text-[11px] text-amber-100/70 sm:mt-4 sm:text-xs">
+          <!-- Meta Actions: Wardrobe & Leaderboard -->
+          <div class="mt-3 flex items-center justify-center gap-2.5">
+            <button
+              id="title-wardrobe-btn"
+              type="button"
+              class="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-300/35 bg-white/8 px-3.5 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-300/65 hover:bg-amber-400/18 hover:text-amber-200 sm:flex-none sm:px-4 sm:text-sm"
+            >
+              <span>🎨</span>
+              <span>Wardrobe</span>
+            </button>
+            <button
+              id="title-leaderboard-btn"
+              type="button"
+              class="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-300/35 bg-white/8 px-3.5 py-2 text-xs font-bold text-sky-100 transition hover:border-sky-300/65 hover:bg-sky-400/18 hover:text-sky-200 sm:flex-none sm:px-4 sm:text-sm"
+            >
+              <span>🏆</span>
+              <span>Leaderboard</span>
+            </button>
+          </div>
+
+          <p id="title-shortcuts-hint" class="mt-3 text-[11px] text-amber-100/70 sm:mt-3.5 sm:text-xs">
             Press <kbd class="kbd-badge kbd-sm">T</kbd> anytime for live physics tuning •
             <kbd class="kbd-badge kbd-sm">R</kbd> restart •
             <kbd class="kbd-badge kbd-sm">M</kbd> mute
@@ -126,7 +172,7 @@
               id="zone-pill"
               class="rounded-full border border-sky-300/30 bg-slate-950/72 px-2.5 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap text-sky-100 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-xs"
             >
-              Start Plaza • 0m
+              ☀️ Morning Sky • Start Plaza • 0m
             </div>
             <div
               id="wedges-pill"
@@ -148,9 +194,18 @@
             </div>
           </div>
 
-          <div class="hud-top-right pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div class="hud-top-right pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
+            <button
+              id="music-btn"
+              type="button"
+              class="flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full border border-amber-300/40 bg-slate-950/72 text-sm text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
+              title="Toggle Music"
+            >
+              🎵
+            </button>
             <button
               id="mute-btn"
+              type="button"
               class="flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-sm text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
               title="Toggle Audio (M)"
             >
@@ -158,6 +213,7 @@
             </button>
             <button
               id="reset-btn"
+              type="button"
               class="flex min-h-[38px] min-w-[38px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-slate-950/72 text-base font-bold text-amber-100 shadow-lg backdrop-blur-md transition hover:border-amber-300/50 hover:bg-slate-900/85 hover:text-amber-300 sm:min-h-[42px] sm:min-w-[42px]"
               title="Restart Run (R)"
             >
@@ -165,6 +221,7 @@
             </button>
             <button
               id="tune-btn"
+              type="button"
               class="flex min-h-[38px] cursor-pointer items-center justify-center gap-1 rounded-full border border-amber-300/35 bg-slate-950/75 px-2.5 text-xs font-bold whitespace-nowrap text-amber-200 shadow-lg backdrop-blur-md transition hover:border-amber-300/70 hover:bg-amber-400/20 hover:text-amber-100 sm:min-h-[42px] sm:gap-1.5 sm:px-3.5 sm:text-sm"
               title="Physics Tuning Panel (T)"
             >
@@ -180,7 +237,7 @@
           aria-live="off"
         ></div>
 
-        <!-- Contextual Wipeout / Checkpoint / Tier Banner -->
+        <!-- Contextual Wipeout / Checkpoint / Tier / Strike / Biome Banner -->
         <div
           id="banner"
           class="banner fixed top-24 left-1/2 z-20 hidden max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl border border-amber-300/45 bg-slate-950/82 px-5 py-2 text-center text-sm font-extrabold tracking-wide text-amber-200 shadow-[0_14px_38px_rgba(15,23,42,0.5)] backdrop-blur-xl sm:top-20 sm:px-6 sm:py-2.5 sm:text-lg"
@@ -231,6 +288,7 @@
           </h2>
           <button
             id="close-tune-btn"
+            type="button"
             class="flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-bold text-amber-100 transition hover:border-amber-300/50 hover:bg-amber-400/20 hover:text-amber-200 sm:min-h-[28px] sm:min-w-[28px]"
             aria-label="Close Physics Tuning"
           >
@@ -246,12 +304,14 @@
         <div class="safe-bottom flex items-center gap-2 border-t border-white/10 bg-slate-950/60 px-4 pt-3">
           <button
             id="reset-tuning-btn"
+            type="button"
             class="min-h-[40px] flex-1 cursor-pointer rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-300/45 hover:bg-amber-400/15 hover:text-amber-200"
           >
             Reset Defaults
           </button>
           <button
             id="restart-course-btn"
+            type="button"
             class="min-h-[40px] flex-1 cursor-pointer rounded-xl border border-amber-400/35 bg-amber-400/15 px-3 py-2 text-xs font-bold text-amber-200 transition hover:border-amber-300/70 hover:bg-amber-400/25 hover:text-amber-100"
           >
             Restart Run
@@ -265,14 +325,23 @@
         class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm sm:p-4"
       >
         <div
-          class="title-card max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-300/45 bg-slate-950/88 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.65)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:p-7"
+          class="title-card max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-300/45 bg-slate-950/88 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.65)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:p-6"
         >
-          <div
-            id="gameover-badge"
-            class="mb-2 inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3.5 py-1 text-[11px] font-extrabold tracking-[0.18em] text-rose-200 uppercase sm:mb-3 sm:text-xs"
-          >
-            FELL FROM THE SKY
+          <div class="mb-2 flex flex-wrap items-center justify-center gap-2">
+            <div
+              id="gameover-badge"
+              class="inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3.5 py-1 text-[11px] font-extrabold tracking-[0.18em] text-rose-200 uppercase sm:text-xs"
+            >
+              FELL FROM THE SKY
+            </div>
+            <div
+              id="go-mode-tag"
+              class="inline-flex items-center rounded-full border border-sky-300/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200"
+            >
+              Classic Skyway
+            </div>
           </div>
+
           <h1
             id="gameover-title"
             class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-3xl font-black tracking-tight text-transparent sm:text-4xl"
@@ -280,8 +349,19 @@
             Game Over!
           </h1>
 
+          <!-- Newly Unlocked Cosmetics Golden Callout (hidden if empty) -->
           <div
-            class="mt-4 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left sm:mt-5 sm:gap-2.5 sm:p-4"
+            id="go-unlocks"
+            class="mt-3 hidden rounded-2xl border border-yellow-300/65 bg-gradient-to-r from-amber-500/22 via-yellow-400/18 to-amber-500/22 px-3.5 py-2.5 text-left shadow-[0_8px_24px_rgba(250,204,21,0.25)]"
+          >
+            <div class="text-[11px] font-black tracking-wider text-yellow-200 uppercase">
+              ✨ Newly Unlocked in Wardrobe!
+            </div>
+            <div id="go-unlocks-list" class="mt-1.5 flex flex-wrap gap-1.5"></div>
+          </div>
+
+          <div
+            class="mt-3.5 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left sm:mt-4 sm:gap-2 sm:p-3.5"
           >
             <div class="rounded-xl border border-amber-300/25 bg-amber-950/40 px-3 py-2">
               <div class="text-[10px] font-bold tracking-wider text-amber-200/75 uppercase">
@@ -305,80 +385,272 @@
                 0
               </div>
             </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
                 Distance
               </div>
               <div
                 id="go-distance"
-                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums sm:text-base"
+                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums"
               >
                 0m
               </div>
             </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Zone Reached
+                Zone &amp; Sky
               </div>
-              <div
-                id="go-zone"
-                class="mt-0.5 truncate text-xs font-bold text-sky-200 sm:text-sm"
-              >
+              <div id="go-zone" class="mt-0.5 truncate text-xs font-bold text-sky-200">
                 Start Plaza
               </div>
             </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
                 Steps Cleared
               </div>
               <div
                 id="go-steps"
-                class="mt-0.5 font-mono text-sm font-bold text-emerald-200 tabular-nums sm:text-base"
+                class="mt-0.5 font-mono text-sm font-bold text-emerald-200 tabular-nums"
               >
                 0
               </div>
             </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
                 Cheese Wedges
               </div>
               <div
                 id="go-wedges"
-                class="mt-0.5 font-mono text-sm font-bold text-amber-300 tabular-nums sm:text-base"
+                class="mt-0.5 font-mono text-sm font-bold text-amber-300 tabular-nums"
               >
                 0
               </div>
             </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Strikes
+              </div>
+              <div
+                id="go-strikes"
+                class="mt-0.5 font-mono text-sm font-bold text-yellow-300 tabular-nums"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Close Calls
+              </div>
+              <div
+                id="go-closecalls"
+                class="mt-0.5 font-mono text-sm font-bold text-cyan-200 tabular-nums"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
                 Tumbles
               </div>
               <div
                 id="go-tumbles"
-                class="mt-0.5 font-mono text-sm font-bold text-rose-200 tabular-nums sm:text-base"
+                class="mt-0.5 font-mono text-sm font-bold text-rose-200 tabular-nums"
               >
                 0
               </div>
             </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-2">
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
                 Run Time
               </div>
               <div
                 id="go-time"
-                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums sm:text-base"
+                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums"
               >
                 00:00.0
               </div>
             </div>
           </div>
 
-          <button
-            id="play-again-btn"
-            class="mt-5 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-6 sm:w-auto sm:min-w-52 sm:py-3.5"
-          >
-            Roll Again
-          </button>
+          <div class="mt-4 flex flex-col gap-2 sm:flex-row">
+            <button
+              id="play-again-btn"
+              type="button"
+              class="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-6 py-2.5 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0"
+            >
+              Roll Again
+            </button>
+            <button
+              id="share-score-btn"
+              type="button"
+              class="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-emerald-300/45 bg-emerald-500/20 px-4 py-2.5 text-sm font-extrabold text-emerald-100 transition hover:border-emerald-300/75 hover:bg-emerald-500/30 sm:min-w-36"
+            >
+              📋 Share Score
+            </button>
+          </div>
+
+          <div class="mt-2.5 flex items-center justify-center gap-2">
+            <button
+              id="go-wardrobe-btn"
+              type="button"
+              class="inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-300/30 bg-white/6 px-3 py-1.5 text-xs font-bold text-amber-100 transition hover:border-amber-300/60 hover:bg-amber-400/15"
+            >
+              <span>🎨</span>
+              <span>Wardrobe</span>
+            </button>
+            <button
+              id="go-leaderboard-btn"
+              type="button"
+              class="inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-300/30 bg-white/6 px-3 py-1.5 text-xs font-bold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-400/15"
+            >
+              <span>🏆</span>
+              <span>Leaderboard</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Wardrobe Modal -->
+      <div
+        id="wardrobe-overlay"
+        class="fixed inset-0 z-40 flex hidden items-center justify-center bg-slate-950/65 p-3 backdrop-blur-md sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wardrobe-heading"
+      >
+        <div
+          class="modal-card flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-amber-300/40 bg-slate-950/92 shadow-[0_24px_70px_rgba(15,23,42,0.75)] ring-1 ring-amber-400/20"
+        >
+          <div class="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+            <div>
+              <h2
+                id="wardrobe-heading"
+                class="text-base font-black tracking-wide text-amber-200 sm:text-lg"
+              >
+                🎨 Mouse Wardrobe
+              </h2>
+              <p id="wardrobe-stats-summary" class="mt-0.5 text-[11px] font-semibold text-amber-100/70">
+                🧀 0 Wedges • 🏆 0 Best • 📏 0m • 🎳 0 Strikes
+              </p>
+            </div>
+            <button
+              id="close-wardrobe-btn"
+              type="button"
+              class="flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/5 text-sm font-bold text-amber-100 transition hover:border-amber-300/50 hover:bg-amber-400/20"
+              aria-label="Close Wardrobe"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div id="wardrobe-scroll" class="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+            <section>
+              <h3 class="mb-2 text-xs font-extrabold tracking-wider text-amber-300/90 uppercase">
+                🧀 Cheese Wheel Skin
+              </h3>
+              <div id="wardrobe-cheese-grid" class="grid grid-cols-2 gap-2 sm:grid-cols-3"></div>
+            </section>
+
+            <section>
+              <h3 class="mb-2 text-xs font-extrabold tracking-wider text-amber-300/90 uppercase">
+                🎩 Mouse Hat
+              </h3>
+              <div id="wardrobe-hat-grid" class="grid grid-cols-2 gap-2 sm:grid-cols-4"></div>
+            </section>
+
+            <section>
+              <h3 class="mb-2 text-xs font-extrabold tracking-wider text-amber-300/90 uppercase">
+                🧣 Scarf Style
+              </h3>
+              <div id="wardrobe-scarf-grid" class="grid grid-cols-2 gap-2 sm:grid-cols-3"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- Leaderboard Modal -->
+      <div
+        id="leaderboard-overlay"
+        class="fixed inset-0 z-40 flex hidden items-center justify-center bg-slate-950/65 p-3 backdrop-blur-md sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="leaderboard-heading"
+      >
+        <div
+          class="modal-card flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-sky-300/40 bg-slate-950/92 shadow-[0_24px_70px_rgba(15,23,42,0.75)] ring-1 ring-sky-400/20"
+        >
+          <div class="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
+            <div>
+              <h2
+                id="leaderboard-heading"
+                class="text-base font-black tracking-wide text-sky-200 sm:text-lg"
+              >
+                🏆 Skyway Leaderboard
+              </h2>
+              <p id="lb-daily-subtitle" class="mt-0.5 text-[11px] font-semibold text-amber-100/70">
+                Top SkyWheel Rollers
+              </p>
+            </div>
+            <button
+              id="close-leaderboard-btn"
+              type="button"
+              class="flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-full border border-white/15 bg-white/5 text-sm font-bold text-amber-100 transition hover:border-sky-300/50 hover:bg-sky-400/20"
+              aria-label="Close Leaderboard"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div class="border-b border-white/10 px-5 py-3">
+            <!-- Tabs: Daily vs All-Time -->
+            <div class="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-white/5 p-1">
+              <button
+                id="lb-tab-daily"
+                type="button"
+                class="mode-pill-btn mode-active min-h-[36px] cursor-pointer rounded-lg border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80"
+              >
+                📅 Daily Skyway
+              </button>
+              <button
+                id="lb-tab-alltime"
+                type="button"
+                class="mode-pill-btn min-h-[36px] cursor-pointer rounded-lg border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80"
+              >
+                🌟 All-Time
+              </button>
+            </div>
+
+            <!-- Editable Nickname Tag -->
+            <div class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/70 px-3 py-2">
+              <label
+                for="lb-nickname-input"
+                class="text-[11px] font-bold tracking-wider text-amber-200/85 uppercase"
+              >
+                Your Tag
+              </label>
+              <div class="flex items-center gap-1.5">
+                <input
+                  id="lb-nickname-input"
+                  type="text"
+                  maxlength="8"
+                  value="MOU"
+                  placeholder="MOU"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="w-24 rounded-lg border border-amber-300/40 bg-slate-950/90 px-2.5 py-1 text-center font-mono text-xs font-black tracking-widest text-amber-200 uppercase outline-none focus:border-amber-300"
+                />
+                <button
+                  id="lb-nickname-save-btn"
+                  type="button"
+                  class="min-h-[30px] cursor-pointer rounded-lg border border-amber-300/45 bg-amber-400/20 px-2.5 py-1 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-400/30"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="lb-list" class="flex-1 space-y-1.5 overflow-y-auto px-5 py-3 text-xs"></div>
         </div>
       </div>
     </div>

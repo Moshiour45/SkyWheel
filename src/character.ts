@@ -1,5 +1,133 @@
 import * as THREE from 'three';
-import type { GameTextures, MouseAnimState, WheelPhysicsState } from './types';
+import type {
+  CosmeticLoadout,
+  GameTextures,
+  GhostFrame,
+  HatId,
+  MouseAnimState,
+  ScarfId,
+  WheelPhysicsState,
+} from './types';
+import { createCheeseSkinTextures } from './textures';
+
+interface ScarfPalette {
+  primary: number;
+  secondary: number;
+  fringe: number;
+  emissive: number;
+  emissiveIntensity: number;
+  stripeA: string;
+  stripeB: string;
+}
+
+const SCARF_PALETTES: Record<ScarfId, ScarfPalette> = {
+  classicRed: {
+    primary: 0xd62839,
+    secondary: 0xfbf7f0,
+    fringe: 0xfbf7f0,
+    emissive: 0x220407,
+    emissiveIntensity: 0.12,
+    stripeA: '#e4342e',
+    stripeB: '#faf5ea',
+  },
+  royalBlue: {
+    primary: 0x1e56c9,
+    secondary: 0xf2f7ff,
+    fringe: 0xf2f7ff,
+    emissive: 0x07173b,
+    emissiveIntensity: 0.15,
+    stripeA: '#1e56c9',
+    stripeB: '#f2f7ff',
+  },
+  emeraldGold: {
+    primary: 0x168f56,
+    secondary: 0xffd24c,
+    fringe: 0xffe485,
+    emissive: 0x052817,
+    emissiveIntensity: 0.15,
+    stripeA: '#168f56',
+    stripeB: '#ffd24c',
+  },
+  sunsetStripe: {
+    primary: 0xf2543d,
+    secondary: 0xffbe42,
+    fringe: 0xffe39a,
+    emissive: 0x361006,
+    emissiveIntensity: 0.18,
+    stripeA: '#f2543d',
+    stripeB: '#ffbe42',
+  },
+  aurora: {
+    primary: 0x24d6b4,
+    secondary: 0x9952ff,
+    fringe: 0xa2f9e8,
+    emissive: 0x0d2f3e,
+    emissiveIntensity: 0.28,
+    stripeA: '#24d6b4',
+    stripeB: '#9952ff',
+  },
+};
+
+const scarfCollarTextureCache = new Map<ScarfId, THREE.CanvasTexture>();
+
+function getScarfCollarTexture(
+  scarfId: ScarfId,
+  defaultRedWhite: THREE.CanvasTexture,
+): THREE.CanvasTexture {
+  if (scarfId === 'classicRed') {
+    return defaultRedWhite;
+  }
+  const cached = scarfCollarTextureCache.get(scarfId);
+  if (cached) {
+    return cached;
+  }
+
+  const S = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return defaultRedWhite;
+  }
+
+  const pal = SCARF_PALETTES[scarfId];
+  ctx.fillStyle = pal.stripeB;
+  ctx.fillRect(0, 0, S, S);
+
+  // Seamless 4-cycle diagonal knit stripes
+  const step = S / 4;
+  ctx.fillStyle = pal.stripeA;
+  for (let i = -4; i <= 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * step, 0);
+    ctx.lineTo(i * step + step * 0.52, 0);
+    ctx.lineTo(i * step + step * 0.52 - S, S);
+    ctx.lineTo(i * step - S, S);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Subtle woven knit texture lines
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  for (let y = 0; y < S; y += 4) {
+    ctx.fillRect(0, y, S, 1);
+  }
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.06)';
+  for (let x = 0; x < S; x += 6) {
+    ctx.fillRect(x, 0, 1, S);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+
+  scarfCollarTextureCache.set(scarfId, tex);
+  return tex;
+}
 
 export const WHEEL_RADIUS = 0.62;
 export const WHEEL_HALF_WIDTH = 0.24;
@@ -216,6 +344,27 @@ export class MouseWheelCharacter {
   private readonly scarfCollarGroup: THREE.Group;
   private readonly scarfTails: ScarfTail[] = [];
 
+  // Cosmetics & Fever references
+  private wheelTreadMat!: THREE.MeshStandardMaterial;
+  private wheelCapMat!: THREE.MeshStandardMaterial;
+  private scarfCollarMat!: THREE.MeshStandardMaterial;
+  private scarfPrimaryMat!: THREE.MeshStandardMaterial;
+  private scarfSecondaryMat!: THREE.MeshStandardMaterial;
+  private scarfFringeMat!: THREE.MeshStandardMaterial;
+  private readonly defaultScarfCollarMap: THREE.CanvasTexture;
+  private readonly hatGroups: Record<Exclude<HatId, 'none'>, THREE.Group>;
+  private feverRingMesh!: THREE.Mesh;
+  private feverRingMat!: THREE.MeshBasicMaterial;
+  private feverActive = false;
+  private feverBlend = 0;
+  private currentScarfId: ScarfId = 'classicRed';
+  private readonly wheelTreadBaseEmissive = new THREE.Color(0x1f1100);
+  private readonly wheelCapBaseEmissive = new THREE.Color(0x241500);
+  private readonly scarfPrimaryBaseEmissive = new THREE.Color(0x220407);
+  private readonly scarfSecondaryBaseEmissive = new THREE.Color(0x000000);
+  private readonly scarfCollarBaseEmissive = new THREE.Color(0x000000);
+  private readonly feverGoldColor = new THREE.Color(0xffc830);
+
   // Wipeout detachment container (child of this.group, tracks world-space offset)
   private readonly wipeoutHolder: THREE.Group;
 
@@ -355,12 +504,19 @@ export class MouseWheelCharacter {
     this.rightLegPivot = new THREE.Group();
     this.tailPivot = new THREE.Group();
     this.scarfCollarGroup = new THREE.Group();
+    this.defaultScarfCollarMap = textures.stripeRedWhiteMap;
+    this.hatGroups = {
+      goggles: new THREE.Group(),
+      chef: new THREE.Group(),
+      crown: new THREE.Group(),
+    };
 
     this.buildMouseRig(textures);
+    this.buildHats();
 
-    // Enable shadows across all wheel & mouse meshes
+    // Enable shadows across all wheel & mouse meshes (skip additive glow rings)
     this.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
+      if (obj instanceof THREE.Mesh && !obj.userData.noShadow) {
         obj.castShadow = true;
         obj.receiveShadow = true;
       }
@@ -371,40 +527,56 @@ export class MouseWheelCharacter {
 
   private buildCheeseWheel(textures: GameTextures): void {
     const treadGeo = createCheeseWheelTreadGeometry();
-    const treadMat = new THREE.MeshStandardMaterial({
+    this.wheelTreadMat = new THREE.MeshStandardMaterial({
       map: textures.cheeseRimMap,
       roughness: 0.56,
       metalness: 0.03,
-      emissive: new THREE.Color(0x1f1100),
+      emissive: this.wheelTreadBaseEmissive.clone(),
       emissiveIntensity: 0.1,
     });
-    const treadMesh = new THREE.Mesh(treadGeo, treadMat);
+    const treadMesh = new THREE.Mesh(treadGeo, this.wheelTreadMat);
     treadMesh.name = 'CheeseWheelTread';
     this.wheelSpinGroup.add(treadMesh);
 
     const capRadius = WHEEL_RADIUS - WHEEL_BEVEL + 0.002;
     const capGeo = new THREE.CircleGeometry(capRadius, 56);
-    const capMat = new THREE.MeshStandardMaterial({
+    this.wheelCapMat = new THREE.MeshStandardMaterial({
       map: textures.cheeseSideMap,
       bumpMap: textures.cheeseSideBump,
       bumpScale: 0.038,
       roughness: 0.48,
       metalness: 0.02,
-      emissive: new THREE.Color(0x241500),
+      emissive: this.wheelCapBaseEmissive.clone(),
       emissiveIntensity: 0.12,
     });
 
-    const rightCap = new THREE.Mesh(capGeo, capMat);
+    const rightCap = new THREE.Mesh(capGeo, this.wheelCapMat);
     rightCap.name = 'CheeseWheelCapRight';
     rightCap.rotation.y = Math.PI * 0.5;
     rightCap.position.x = WHEEL_HALF_WIDTH;
     this.wheelSpinGroup.add(rightCap);
 
-    const leftCap = new THREE.Mesh(capGeo, capMat);
+    const leftCap = new THREE.Mesh(capGeo, this.wheelCapMat);
     leftCap.name = 'CheeseWheelCapLeft';
     leftCap.rotation.y = -Math.PI * 0.5;
     leftCap.position.x = -WHEEL_HALF_WIDTH;
     this.wheelSpinGroup.add(leftCap);
+
+    // Subtle pulsing golden aura ring around wheel for 3.0x Fever
+    const feverRingGeo = new THREE.TorusGeometry(WHEEL_RADIUS + 0.095, 0.024, 10, 44);
+    feverRingGeo.rotateY(Math.PI * 0.5);
+    this.feverRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe054,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.feverRingMesh = new THREE.Mesh(feverRingGeo, this.feverRingMat);
+    this.feverRingMesh.name = 'FeverGlowRing';
+    this.feverRingMesh.userData.noShadow = true;
+    this.feverRingMesh.visible = false;
+    this.wheelSquashGroup.add(this.feverRingMesh);
   }
 
   private buildMouseRig(textures: GameTextures): void {
@@ -642,32 +814,44 @@ export class MouseWheelCharacter {
     }
     collarUv.needsUpdate = true;
 
-    const collarMat = new THREE.MeshStandardMaterial({
+    this.scarfCollarMat = new THREE.MeshStandardMaterial({
       map: textures.stripeRedWhiteMap,
       roughness: 0.84,
       metalness: 0.0,
+      emissive: this.scarfCollarBaseEmissive.clone(),
+      emissiveIntensity: 0.0,
     });
-    const collarMesh = new THREE.Mesh(collarGeo, collarMat);
+    const collarMesh = new THREE.Mesh(collarGeo, this.scarfCollarMat);
     collarMesh.scale.set(1.04, 0.88, 1.06);
     this.scarfCollarGroup.add(collarMesh);
 
-    const knitRedMat = new THREE.MeshStandardMaterial({
+    this.scarfPrimaryMat = new THREE.MeshStandardMaterial({
       color: 0xd62839,
       roughness: 0.84,
       metalness: 0.0,
-      emissive: new THREE.Color(0x220407),
+      emissive: this.scarfPrimaryBaseEmissive.clone(),
       emissiveIntensity: 0.12,
     });
 
-    const knitWhiteMat = new THREE.MeshStandardMaterial({
+    this.scarfSecondaryMat = new THREE.MeshStandardMaterial({
       color: 0xfbf7f0,
       roughness: 0.86,
       metalness: 0.0,
+      emissive: this.scarfSecondaryBaseEmissive.clone(),
+      emissiveIntensity: 0.0,
+    });
+
+    this.scarfFringeMat = new THREE.MeshStandardMaterial({
+      color: 0xfbf7f0,
+      roughness: 0.86,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0.0,
     });
 
     // Cozy scarf knot at back-right of neck
     const knotGeo = new THREE.SphereGeometry(0.05, 14, 12);
-    const knot = new THREE.Mesh(knotGeo, knitRedMat);
+    const knot = new THREE.Mesh(knotGeo, this.scarfPrimaryMat);
     knot.scale.set(1.15, 0.9, 0.95);
     knot.position.set(0.042, -0.012, 0.132);
     this.scarfCollarGroup.add(knot);
@@ -722,7 +906,7 @@ export class MouseWheelCharacter {
           spec.thickness,
           spec.segLen,
         );
-        const mat = i % 2 === 0 ? knitRedMat : knitWhiteMat;
+        const mat = i % 2 === 0 ? this.scarfPrimaryMat : this.scarfSecondaryMat;
         const mesh = new THREE.Mesh(segGeo, mat);
         mesh.position.set(0, 0, spec.segLen * 0.5);
         segPivot.add(mesh);
@@ -741,10 +925,10 @@ export class MouseWheelCharacter {
           segPivot.add(edge);
         }
 
-        // Cute white knitted fringe tassels on the final segment
+        // Cute knitted fringe tassels on the final segment
         if (i === spec.segCount - 1) {
           for (let f = -1; f <= 1; f++) {
-            const fringe = new THREE.Mesh(fringeGeo, knitWhiteMat);
+            const fringe = new THREE.Mesh(fringeGeo, this.scarfFringeMat);
             fringe.position.set(
               f * spec.width * 0.32,
               0,
@@ -781,6 +965,300 @@ export class MouseWheelCharacter {
     }
   }
 
+  private buildHats(): void {
+    // 1. Aviator Goggles (brass bezels + cyan lenses resting jauntily on forehead)
+    const goggles = this.hatGroups.goggles;
+    goggles.name = 'HatGoggles';
+    goggles.visible = false;
+    this.headGroup.add(goggles);
+
+    const strapMat = new THREE.MeshStandardMaterial({
+      color: 0x4b2e1a,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd9a038,
+      roughness: 0.26,
+      metalness: 0.82,
+      emissive: new THREE.Color(0x281800),
+      emissiveIntensity: 0.14,
+    });
+    const cyanLensMat = new THREE.MeshPhysicalMaterial({
+      color: 0x3ce8ff,
+      roughness: 0.08,
+      metalness: 0.14,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      emissive: new THREE.Color(0x0d5268),
+      emissiveIntensity: 0.36,
+    });
+    const glintMat = new THREE.MeshBasicMaterial({ color: 0xe8fdff });
+
+    const strapGeo = new THREE.TorusGeometry(0.152, 0.013, 8, 28);
+    strapGeo.rotateX(Math.PI * 0.5);
+    const strap = new THREE.Mesh(strapGeo, strapMat);
+    strap.position.set(0, 0.066, -0.004);
+    strap.rotation.x = 0.24;
+    strap.scale.set(1.03, 1.0, 1.0);
+    goggles.add(strap);
+
+    const bezelGeo = new THREE.TorusGeometry(0.039, 0.0085, 10, 22);
+    const lensGeo = new THREE.SphereGeometry(0.035, 14, 10);
+    const glintGeo = new THREE.SphereGeometry(0.008, 8, 6);
+
+    for (const sign of [-1, 1]) {
+      const pod = new THREE.Group();
+      pod.position.set(sign * 0.054, 0.088, -0.128);
+      pod.rotation.set(-0.24, -sign * 0.26, 0);
+      goggles.add(pod);
+
+      const bezel = new THREE.Mesh(bezelGeo, brassMat);
+      pod.add(bezel);
+
+      const lens = new THREE.Mesh(lensGeo, cyanLensMat);
+      lens.scale.set(1.0, 1.0, 0.36);
+      lens.position.z = -0.004;
+      pod.add(lens);
+
+      const glint = new THREE.Mesh(glintGeo, glintMat);
+      glint.position.set(sign * 0.01, 0.012, -0.016);
+      pod.add(glint);
+    }
+
+    const bridgeGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.036, 8);
+    bridgeGeo.rotateZ(Math.PI * 0.5);
+    const bridge = new THREE.Mesh(bridgeGeo, brassMat);
+    bridge.position.set(0, 0.091, -0.142);
+    goggles.add(bridge);
+
+    // 2. Cute Pleated White Chef Toque
+    const chef = this.hatGroups.chef;
+    chef.name = 'HatChef';
+    chef.visible = false;
+    chef.position.set(0, 0.132, 0.006);
+    chef.rotation.x = 0.08;
+    this.headGroup.add(chef);
+
+    const chefWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x16161c),
+      emissiveIntensity: 0.08,
+    });
+    const chefTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xe63946,
+      roughness: 0.6,
+      metalness: 0.04,
+    });
+
+    const bandGeo = new THREE.CylinderGeometry(0.086, 0.092, 0.062, 22);
+    const band = new THREE.Mesh(bandGeo, chefWhiteMat);
+    band.position.y = 0.03;
+    chef.add(band);
+
+    const trimGeo = new THREE.TorusGeometry(0.091, 0.006, 8, 24);
+    trimGeo.rotateX(Math.PI * 0.5);
+    const trim = new THREE.Mesh(trimGeo, chefTrimMat);
+    trim.position.y = 0.008;
+    chef.add(trim);
+
+    const corePuffGeo = new THREE.SphereGeometry(0.086, 16, 14);
+    const corePuff = new THREE.Mesh(corePuffGeo, chefWhiteMat);
+    corePuff.position.y = 0.105;
+    corePuff.scale.set(1.06, 0.92, 1.06);
+    chef.add(corePuff);
+
+    const pleatPuffGeo = new THREE.SphereGeometry(0.056, 14, 12);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const puff = new THREE.Mesh(pleatPuffGeo, chefWhiteMat);
+      puff.position.set(Math.cos(a) * 0.058, 0.095 + (i % 2) * 0.008, Math.sin(a) * 0.058);
+      puff.scale.set(1.0, 1.15, 1.0);
+      chef.add(puff);
+    }
+
+    // 3. Shiny Metallic Golden 5-Point Crown with Ruby Gems
+    const crown = this.hatGroups.crown;
+    crown.name = 'HatCrown';
+    crown.visible = false;
+    crown.position.set(0, 0.132, -0.008);
+    crown.rotation.x = -0.06;
+    this.headGroup.add(crown);
+
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xffd23f,
+      roughness: 0.18,
+      metalness: 0.88,
+      emissive: new THREE.Color(0x472800),
+      emissiveIntensity: 0.2,
+    });
+    const rubyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe6193c,
+      roughness: 0.1,
+      metalness: 0.1,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      emissive: new THREE.Color(0x6e0418),
+      emissiveIntensity: 0.45,
+    });
+
+    const crownBandGeo = new THREE.CylinderGeometry(0.085, 0.075, 0.048, 24);
+    const crownBand = new THREE.Mesh(crownBandGeo, goldMat);
+    crownBand.position.y = 0.024;
+    crown.add(crownBand);
+
+    const crownRimGeo = new THREE.TorusGeometry(0.077, 0.007, 8, 24);
+    crownRimGeo.rotateX(Math.PI * 0.5);
+    const crownRim = new THREE.Mesh(crownRimGeo, goldMat);
+    crownRim.position.y = 0.004;
+    crown.add(crownRim);
+
+    const pointGeo = new THREE.ConeGeometry(0.024, 0.068, 4);
+    const finialGeo = new THREE.SphereGeometry(0.0105, 8, 8);
+    const rubyGeo = new THREE.OctahedronGeometry(0.013, 0);
+
+    for (let i = 0; i < 5; i++) {
+      // Place point 0 centered right in front (-Z)
+      const a = (i / 5) * Math.PI * 2 - Math.PI * 0.5;
+      const px = Math.cos(a) * 0.075;
+      const pz = Math.sin(a) * 0.075;
+
+      const spike = new THREE.Mesh(pointGeo, goldMat);
+      spike.position.set(px, 0.076, pz);
+      spike.rotation.y = -a;
+      crown.add(spike);
+
+      const finial = new THREE.Mesh(finialGeo, goldMat);
+      finial.position.set(px, 0.112, pz);
+      crown.add(finial);
+
+      const ruby = new THREE.Mesh(rubyGeo, rubyMat);
+      ruby.position.set(Math.cos(a) * 0.083, 0.025, Math.sin(a) * 0.083);
+      ruby.scale.setScalar(i === 0 ? 1.25 : 0.95);
+      crown.add(ruby);
+    }
+  }
+
+  /**
+   * Swaps cheese wheel skin, scarf colors/stripes, and mounted 3D hat cleanly at runtime.
+   */
+  applyCosmetics(loadout: CosmeticLoadout): void {
+    const skin = createCheeseSkinTextures(loadout.cheese);
+    this.wheelTreadMat.map = skin.rimMap;
+    this.wheelTreadMat.needsUpdate = true;
+
+    this.wheelCapMat.map = skin.sideMap;
+    this.wheelCapMat.bumpMap = skin.sideBump;
+    this.wheelCapMat.bumpScale = loadout.cheese === 'swiss' ? 0.038 : 0.024;
+    this.wheelCapMat.needsUpdate = true;
+
+    this.currentScarfId = loadout.scarf;
+    const scarfPal = SCARF_PALETTES[loadout.scarf];
+    this.scarfCollarMat.map = getScarfCollarTexture(loadout.scarf, this.defaultScarfCollarMap);
+    this.scarfCollarMat.needsUpdate = true;
+
+    this.scarfPrimaryMat.color.setHex(scarfPal.primary);
+    this.scarfPrimaryBaseEmissive.setHex(scarfPal.emissive);
+    this.scarfPrimaryMat.emissive.copy(this.scarfPrimaryBaseEmissive);
+    this.scarfPrimaryMat.emissiveIntensity = scarfPal.emissiveIntensity;
+
+    this.scarfSecondaryMat.color.setHex(scarfPal.secondary);
+    this.scarfFringeMat.color.setHex(scarfPal.fringe);
+
+    this.hatGroups.goggles.visible = loadout.hat === 'goggles';
+    this.hatGroups.chef.visible = loadout.hat === 'chef';
+    this.hatGroups.crown.visible = loadout.hat === 'crown';
+
+    // Re-sync fever glow if active so new scarf base emissive blends smoothly
+    if (this.feverBlend > 0.002) {
+      this.applyFeverEmissive(this.feverBlend, 0.5);
+    }
+  }
+
+  /**
+   * Enables or disables the pulsing golden 3.0x Fever aura & shimmer on wheel and scarf.
+   */
+  setFever(active: boolean): void {
+    this.feverActive = active;
+  }
+
+  private applyFeverEmissive(blend: number, pulse: number): void {
+    const scarfBaseInt = SCARF_PALETTES[this.currentScarfId].emissiveIntensity;
+    if (blend <= 0.002) {
+      this.feverRingMesh.visible = false;
+      this.feverRingMat.opacity = 0;
+
+      this.wheelTreadMat.emissive.copy(this.wheelTreadBaseEmissive);
+      this.wheelTreadMat.emissiveIntensity = 0.1;
+      this.wheelCapMat.emissive.copy(this.wheelCapBaseEmissive);
+      this.wheelCapMat.emissiveIntensity = 0.12;
+
+      this.scarfPrimaryMat.emissive.copy(this.scarfPrimaryBaseEmissive);
+      this.scarfPrimaryMat.emissiveIntensity = scarfBaseInt;
+      this.scarfSecondaryMat.emissive.copy(this.scarfSecondaryBaseEmissive);
+      this.scarfSecondaryMat.emissiveIntensity = 0;
+      this.scarfCollarMat.emissive.copy(this.scarfCollarBaseEmissive);
+      this.scarfCollarMat.emissiveIntensity = 0;
+      return;
+    }
+
+    this.feverRingMesh.visible = true;
+    this.feverRingMat.opacity = blend * (0.28 + 0.24 * pulse);
+    const ringScale = 1 + pulse * 0.045 * blend;
+    this.feverRingMesh.scale.set(1, ringScale, ringScale);
+
+    const shimmer = blend * (0.22 + 0.18 * pulse);
+    this.wheelTreadMat.emissive.lerpColors(
+      this.wheelTreadBaseEmissive,
+      this.feverGoldColor,
+      blend * 0.72,
+    );
+    this.wheelTreadMat.emissiveIntensity = 0.1 + shimmer;
+
+    this.wheelCapMat.emissive.lerpColors(
+      this.wheelCapBaseEmissive,
+      this.feverGoldColor,
+      blend * 0.72,
+    );
+    this.wheelCapMat.emissiveIntensity = 0.12 + shimmer;
+
+    this.scarfPrimaryMat.emissive.lerpColors(
+      this.scarfPrimaryBaseEmissive,
+      this.feverGoldColor,
+      blend * 0.65,
+    );
+    this.scarfPrimaryMat.emissiveIntensity = scarfBaseInt + shimmer * 0.85;
+
+    this.scarfSecondaryMat.emissive.lerpColors(
+      this.scarfSecondaryBaseEmissive,
+      this.feverGoldColor,
+      blend * 0.65,
+    );
+    this.scarfSecondaryMat.emissiveIntensity = shimmer * 0.75;
+
+    this.scarfCollarMat.emissive.lerpColors(
+      this.scarfCollarBaseEmissive,
+      this.feverGoldColor,
+      blend * 0.65,
+    );
+    this.scarfCollarMat.emissiveIntensity = shimmer * 0.75;
+  }
+
+  private updateFeverVisuals(dt: number, elapsed: number): void {
+    const target = this.feverActive ? 1 : 0;
+    const prevBlend = this.feverBlend;
+    this.feverBlend = damp(this.feverBlend, target, 7.5, dt);
+    if (this.feverBlend < 0.002 && target === 0) {
+      this.feverBlend = 0;
+    }
+    if (this.feverBlend > 0 || prevBlend > 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(elapsed * 9.5);
+      this.applyFeverEmissive(this.feverBlend, pulse);
+    }
+  }
+
   /**
    * Returns the world-space position of the mouse's head (used to project
    * the radial jump charge gauge right beside the mouse).
@@ -812,6 +1290,9 @@ export class MouseWheelCharacter {
     this.prevChargeRatio = 0;
     this.prevAnimState = 'idle';
     this.lastValidForward.set(0, 0, -1);
+    this.feverActive = false;
+    this.feverBlend = 0;
+    this.applyFeverEmissive(0, 0);
 
     this.poseHipsY = 0.22;
     this.poseHipsZ = 0;
@@ -984,8 +1465,9 @@ export class MouseWheelCharacter {
       this.updateMouseRiding(safeDt, elapsed, state);
     }
 
-    // 6. Update dynamic spring-damper scarf tails
+    // 6. Update dynamic spring-damper scarf tails & Fever glow shimmer
     this.updateScarf(safeDt, elapsed, state);
+    this.updateFeverVisuals(safeDt, elapsed);
 
     this.prevChargeRatio = state.chargeRatio;
     this.prevAnimState = state.animState;
@@ -1770,5 +2252,264 @@ export class MouseWheelCharacter {
         prevYaw = seg.yaw;
       }
     }
+  }
+}
+
+function createGhostPbBadgeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 80;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Glowing golden pill badge reading "PB"
+    ctx.clearRect(0, 0, 160, 80);
+    const r = 28;
+    ctx.beginPath();
+    ctx.moveTo(16 + r, 12);
+    ctx.lineTo(144 - r, 12);
+    ctx.quadraticCurveTo(144, 12, 144, 12 + r);
+    ctx.lineTo(144, 68 - r);
+    ctx.quadraticCurveTo(144, 68, 144 - r, 68);
+    ctx.lineTo(16 + r, 68);
+    ctx.quadraticCurveTo(16, 68, 16, 68 - r);
+    ctx.lineTo(16, 12 + r);
+    ctx.quadraticCurveTo(16, 12, 16 + r, 12);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, 12, 0, 68);
+    grad.addColorStop(0, 'rgba(255, 240, 148, 0.92)');
+    grad.addColorStop(1, 'rgba(245, 178, 36, 0.88)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255, 252, 224, 0.95)';
+    ctx.stroke();
+
+    ctx.font = '900 36px "Trebuchet MS", "Arial Black", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#5c3004';
+    ctx.fillText('PB', 80, 42);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Lightweight translucent glowing golden cheese-wheel + mouse silhouette
+ * with a bobbing PB aura ring so players can race their Personal Best.
+ */
+export class GhostCharacter {
+  readonly group: THREE.Group;
+
+  private readonly chassisGroup: THREE.Group;
+  private readonly wheelSpinGroup: THREE.Group;
+  private readonly auraRing: THREE.Mesh;
+  private readonly pbBadge: THREE.Sprite;
+
+  private readonly ghostBodyMat: THREE.MeshStandardMaterial;
+  private readonly ghostRimMat: THREE.MeshStandardMaterial;
+  private readonly auraMat: THREE.MeshBasicMaterial;
+  private readonly pbSpriteMat: THREE.SpriteMaterial;
+  private readonly pbTexture: THREE.CanvasTexture;
+
+  private readonly disposableGeometries: THREE.BufferGeometry[] = [];
+  private readonly disposableMaterials: THREE.Material[] = [];
+
+  private visibleRequested = true;
+  private hasFrame = false;
+
+  constructor() {
+    this.group = new THREE.Group();
+    this.group.name = 'GhostCharacter';
+    this.group.visible = false;
+
+    this.chassisGroup = new THREE.Group();
+    this.group.add(this.chassisGroup);
+
+    this.wheelSpinGroup = new THREE.Group();
+    this.chassisGroup.add(this.wheelSpinGroup);
+
+    this.ghostBodyMat = new THREE.MeshStandardMaterial({
+      color: 0xffe478,
+      emissive: 0xffb824,
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    this.ghostRimMat = new THREE.MeshStandardMaterial({
+      color: 0xfff3b0,
+      emissive: 0xffcf40,
+      emissiveIntensity: 0.78,
+      roughness: 0.25,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    this.disposableMaterials.push(this.ghostBodyMat, this.ghostRimMat);
+
+    // 1. Lightweight translucent cheese wheel
+    const wheelGeo = new THREE.CylinderGeometry(
+      WHEEL_RADIUS,
+      WHEEL_RADIUS,
+      WHEEL_HALF_WIDTH * 2,
+      28,
+    );
+    wheelGeo.rotateZ(Math.PI * 0.5);
+    this.disposableGeometries.push(wheelGeo);
+    const wheelMesh = new THREE.Mesh(wheelGeo, this.ghostBodyMat);
+    wheelMesh.renderOrder = 2;
+    this.wheelSpinGroup.add(wheelMesh);
+
+    // Subtle luminous spoke/hub accent so wheel spin is clearly readable
+    const hubGeo = new THREE.CylinderGeometry(0.14, 0.14, WHEEL_HALF_WIDTH * 2.08, 12);
+    hubGeo.rotateZ(Math.PI * 0.5);
+    this.disposableGeometries.push(hubGeo);
+    const hubMesh = new THREE.Mesh(hubGeo, this.ghostRimMat);
+    hubMesh.renderOrder = 2;
+    this.wheelSpinGroup.add(hubMesh);
+
+    // 2. Cute lightweight mouse silhouette perched atop the wheel
+    const mouseGroup = new THREE.Group();
+    mouseGroup.position.set(0, WHEEL_RADIUS, 0);
+    this.chassisGroup.add(mouseGroup);
+
+    const torsoGeo = new THREE.SphereGeometry(0.17, 14, 12);
+    this.disposableGeometries.push(torsoGeo);
+    const torso = new THREE.Mesh(torsoGeo, this.ghostBodyMat);
+    torso.scale.set(0.96, 1.15, 1.0);
+    torso.position.set(0, 0.24, 0);
+    torso.renderOrder = 2;
+    mouseGroup.add(torso);
+
+    const headGeo = new THREE.SphereGeometry(0.142, 14, 12);
+    this.disposableGeometries.push(headGeo);
+    const head = new THREE.Mesh(headGeo, this.ghostRimMat);
+    head.position.set(0, 0.46, -0.025);
+    head.renderOrder = 2;
+    mouseGroup.add(head);
+
+    const snoutGeo = new THREE.SphereGeometry(0.075, 10, 8);
+    this.disposableGeometries.push(snoutGeo);
+    const snout = new THREE.Mesh(snoutGeo, this.ghostRimMat);
+    snout.scale.set(0.85, 0.72, 1.25);
+    snout.position.set(0, 0.43, -0.14);
+    snout.renderOrder = 2;
+    mouseGroup.add(snout);
+
+    const earGeo = new THREE.SphereGeometry(0.105, 12, 10);
+    this.disposableGeometries.push(earGeo);
+    for (const sign of [-1, 1]) {
+      const ear = new THREE.Mesh(earGeo, this.ghostRimMat);
+      ear.scale.set(1.0, 1.05, 0.34);
+      ear.position.set(sign * 0.135, 0.61, 0.01);
+      ear.renderOrder = 2;
+      mouseGroup.add(ear);
+    }
+
+    const tailGeo = new THREE.CapsuleGeometry(0.022, 0.22, 4, 8);
+    this.disposableGeometries.push(tailGeo);
+    const tail = new THREE.Mesh(tailGeo, this.ghostBodyMat);
+    tail.position.set(0, 0.16, 0.24);
+    tail.rotation.x = 1.1;
+    tail.renderOrder = 2;
+    mouseGroup.add(tail);
+
+    const scarfStubGeo = new THREE.BoxGeometry(0.09, 0.024, 0.28);
+    this.disposableGeometries.push(scarfStubGeo);
+    const scarfStub = new THREE.Mesh(scarfStubGeo, this.ghostRimMat);
+    scarfStub.position.set(0.03, 0.37, 0.2);
+    scarfStub.rotation.x = -0.25;
+    scarfStub.renderOrder = 2;
+    mouseGroup.add(scarfStub);
+
+    // 3. Bobbing PB aura ring + floating "PB" badge
+    const auraGeo = new THREE.TorusGeometry(0.76, 0.024, 8, 36);
+    auraGeo.rotateX(Math.PI * 0.5);
+    this.disposableGeometries.push(auraGeo);
+
+    this.auraMat = new THREE.MeshBasicMaterial({
+      color: 0xffe46b,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.disposableMaterials.push(this.auraMat);
+
+    this.auraRing = new THREE.Mesh(auraGeo, this.auraMat);
+    this.auraRing.position.set(0, -WHEEL_RADIUS + 0.14, 0);
+    this.auraRing.renderOrder = 3;
+    this.group.add(this.auraRing);
+
+    this.pbTexture = createGhostPbBadgeTexture();
+    this.pbSpriteMat = new THREE.SpriteMaterial({
+      map: this.pbTexture,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    this.disposableMaterials.push(this.pbSpriteMat);
+
+    this.pbBadge = new THREE.Sprite(this.pbSpriteMat);
+    this.pbBadge.scale.set(0.64, 0.32, 1);
+    this.pbBadge.position.set(0, WHEEL_RADIUS + 0.92, 0);
+    this.pbBadge.renderOrder = 4;
+    this.group.add(this.pbBadge);
+  }
+
+  setVisible(v: boolean): void {
+    this.visibleRequested = v;
+    this.group.visible = v && this.hasFrame;
+  }
+
+  update(frame: GhostFrame | null, elapsed: number): void {
+    if (!frame) {
+      this.hasFrame = false;
+      this.group.visible = false;
+      return;
+    }
+
+    this.hasFrame = true;
+    this.group.visible = this.visibleRequested;
+
+    this.group.position.set(frame.x, frame.y, frame.z);
+    this.chassisGroup.rotation.order = 'YXZ';
+    this.chassisGroup.rotation.set(0, frame.yaw, frame.tilt);
+    this.wheelSpinGroup.rotation.x = frame.spin;
+
+    // Gentle translucent golden pulse & bobbing PB aura
+    const pulse = Math.sin(elapsed * 4.2);
+    const opacity = 0.36 + pulse * 0.035;
+    this.ghostBodyMat.opacity = opacity;
+    this.ghostRimMat.opacity = opacity;
+
+    this.auraRing.position.y = -WHEEL_RADIUS + 0.14 + Math.sin(elapsed * 3.6) * 0.08;
+    this.auraRing.rotation.y = elapsed * 1.1;
+    const auraScale = 1 + Math.sin(elapsed * 4.6) * 0.05;
+    this.auraRing.scale.set(auraScale, 1, auraScale);
+    this.auraMat.opacity = 0.42 + (0.5 + 0.5 * pulse) * 0.22;
+
+    this.pbBadge.position.y = WHEEL_RADIUS + 0.92 + Math.sin(elapsed * 3.4 + 0.5) * 0.06;
+  }
+
+  dispose(): void {
+    for (const geo of this.disposableGeometries) {
+      geo.dispose();
+    }
+    for (const mat of this.disposableMaterials) {
+      mat.dispose();
+    }
+    this.pbTexture.dispose();
+    this.disposableGeometries.length = 0;
+    this.disposableMaterials.length = 0;
   }
 }

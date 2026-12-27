@@ -1,9 +1,26 @@
 import {
+  COSMETIC_CATALOG,
+  getCosmeticProgressLabel,
+  getDailySeedInfo,
+  isCosmeticUnlocked,
+  sanitizeNickname,
+} from './progression.ts';
+import {
   TUNING_SLIDERS,
+  type CheeseSkinId,
+  type CosmeticItemSpec,
+  type CosmeticLoadout,
+  type GameMode,
   type GameOverStats,
+  type HatId,
   type HudSnapshot,
+  type LeaderboardEntry,
+  type LeaderboardScope,
   type PhysicsConfig,
+  type PlayerProfile,
+  type ScarfId,
   type ScorePopupVariant,
+  type SkyBiomeId,
   type TuningSliderSpec,
 } from './types.ts';
 
@@ -11,12 +28,18 @@ export interface UICallbacks {
   onPlay: () => void;
   onRestartRun: () => void;
   onToggleMute: () => void;
+  onToggleMusic: () => void;
   onConfigChange: (key: keyof PhysicsConfig, value: number) => void;
   onResetConfig: () => void;
   onTuningToggle?: (isOpen: boolean) => void;
+  onModeChange: (mode: GameMode) => void;
+  onSelectCosmetic: (loadout: CosmeticLoadout) => void;
+  onNicknameChange: (tag: string) => void;
+  onShareScore: (stats: GameOverStats) => Promise<boolean>;
+  onRequestLeaderboard: (scope: LeaderboardScope) => Promise<LeaderboardEntry[]>;
 }
 
-type BannerVariant = 'checkpoint' | 'wipeout' | 'info' | 'tier';
+type BannerVariant = 'checkpoint' | 'wipeout' | 'info' | 'tier' | 'strike' | 'biome';
 
 interface SliderBinding {
   spec: TuningSliderSpec;
@@ -27,6 +50,13 @@ interface SliderBinding {
 const GAUGE_CIRCUMFERENCE = 150.8;
 const MAX_CONCURRENT_POPUPS = 10;
 const SCORE_POPUP_DURATION_MS = 950;
+
+const BIOME_ICONS: Record<SkyBiomeId, string> = {
+  morning: '☀️',
+  sunset: '🌅',
+  twilight: '🌆',
+  aurora: '🌌',
+};
 
 const BANNER_VARIANT_CLASSES: Record<BannerVariant, readonly string[]> = {
   checkpoint: [
@@ -52,6 +82,21 @@ const BANNER_VARIANT_CLASSES: Record<BannerVariant, readonly string[]> = {
     'bg-amber-950/90',
     'text-yellow-200',
     'shadow-[0_14px_42px_rgba(250,204,21,0.42)]',
+  ],
+  strike: [
+    'border-yellow-200/90',
+    'bg-gradient-to-r',
+    'from-amber-900/95',
+    'via-orange-900/95',
+    'to-amber-900/95',
+    'text-yellow-100',
+    'shadow-[0_14px_48px_rgba(250,204,21,0.55)]',
+  ],
+  biome: [
+    'border-cyan-300/75',
+    'bg-indigo-950/90',
+    'text-cyan-100',
+    'shadow-[0_14px_44px_rgba(56,189,248,0.42)]',
   ],
 };
 
@@ -119,10 +164,15 @@ export class GameUI {
   private readonly callbacks: UICallbacks;
 
   private readonly titleOverlay: HTMLElement;
+  private readonly modeClassicBtn: HTMLButtonElement;
+  private readonly modeDailyBtn: HTMLButtonElement;
+  private readonly modeDailyLabel: HTMLElement;
   private readonly titleBestScore: HTMLElement | null;
   private readonly controlsGrid: HTMLElement | null;
   private readonly titleShortcutsHint: HTMLElement | null;
   private readonly playBtn: HTMLButtonElement;
+  private readonly titleWardrobeBtn: HTMLButtonElement;
+  private readonly titleLeaderboardBtn: HTMLButtonElement;
 
   private readonly hud: HTMLElement;
   private readonly scorePill: HTMLElement;
@@ -132,6 +182,7 @@ export class GameUI {
   private readonly wedgesPill: HTMLElement;
   private readonly tumblesPill: HTMLElement;
   private readonly timerPill: HTMLElement;
+  private readonly musicBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly resetBtn: HTMLButtonElement;
   private readonly tuneBtn: HTMLButtonElement;
@@ -150,15 +201,39 @@ export class GameUI {
   private readonly gameoverOverlay: HTMLElement;
   private readonly gameoverBadge: HTMLElement;
   private readonly gameoverTitle: HTMLElement;
+  private readonly goModeTag: HTMLElement;
+  private readonly goUnlocks: HTMLElement;
+  private readonly goUnlocksList: HTMLElement;
   private readonly goScore: HTMLElement;
   private readonly goBest: HTMLElement;
   private readonly goDistance: HTMLElement;
   private readonly goSteps: HTMLElement;
   private readonly goWedges: HTMLElement;
+  private readonly goStrikes: HTMLElement;
+  private readonly goCloseCalls: HTMLElement;
   private readonly goTumbles: HTMLElement;
   private readonly goTime: HTMLElement;
   private readonly goZone: HTMLElement;
   private readonly playAgainBtn: HTMLButtonElement;
+  private readonly shareScoreBtn: HTMLButtonElement;
+  private readonly goWardrobeBtn: HTMLButtonElement;
+  private readonly goLeaderboardBtn: HTMLButtonElement;
+
+  private readonly wardrobeOverlay: HTMLElement;
+  private readonly closeWardrobeBtn: HTMLButtonElement;
+  private readonly wardrobeStatsSummary: HTMLElement;
+  private readonly wardrobeCheeseGrid: HTMLElement;
+  private readonly wardrobeHatGrid: HTMLElement;
+  private readonly wardrobeScarfGrid: HTMLElement;
+
+  private readonly leaderboardOverlay: HTMLElement;
+  private readonly closeLeaderboardBtn: HTMLButtonElement;
+  private readonly lbTabDaily: HTMLButtonElement;
+  private readonly lbTabAllTime: HTMLButtonElement;
+  private readonly lbDailySubtitle: HTMLElement;
+  private readonly lbNicknameInput: HTMLInputElement;
+  private readonly lbNicknameSaveBtn: HTMLButtonElement;
+  private readonly lbList: HTMLElement;
 
   private readonly sliders = new Map<keyof PhysicsConfig, SliderBinding>();
   private readonly popupTimers = new Map<HTMLElement, number>();
@@ -166,13 +241,22 @@ export class GameUI {
   private touchMode = false;
   private tuningOpen = false;
   private bannerTimeoutId: number | null = null;
+  private shareResetTimerId: number | null = null;
   private currentBannerVariant: BannerVariant = 'info';
   private popupSequence = 0;
+
+  private profile: PlayerProfile | null = null;
+  private currentMode: GameMode = 'classic';
+  private dailyLabel = 'Daily #1';
+  private activeLbScope: LeaderboardScope = 'daily';
+  private lbRequestNonce = 0;
+  private lastGameOverStats: GameOverStats | null = null;
 
   // Cached HUD strings to avoid redundant DOM writes at 60+ fps
   private lastScoreText = '';
   private lastStreakText = '';
   private lastStreakVisible: boolean | null = null;
+  private lastFeverActive: boolean | null = null;
   private lastBestText = '';
   private lastZoneText = '';
   private lastWedgesText = '';
@@ -185,12 +269,17 @@ export class GameUI {
     this.callbacks = callbacks;
 
     this.titleOverlay = requireElement<HTMLElement>('title-overlay');
+    this.modeClassicBtn = requireElement<HTMLButtonElement>('mode-classic-btn');
+    this.modeDailyBtn = requireElement<HTMLButtonElement>('mode-daily-btn');
+    this.modeDailyLabel = requireElement<HTMLElement>('mode-daily-label');
     this.titleBestScore = document.getElementById('title-best-score');
     this.controlsGrid =
       document.getElementById('controls-grid') ??
       this.titleOverlay.querySelector<HTMLElement>('.controls-grid');
     this.titleShortcutsHint = document.getElementById('title-shortcuts-hint');
     this.playBtn = requireElement<HTMLButtonElement>('play-btn');
+    this.titleWardrobeBtn = requireElement<HTMLButtonElement>('title-wardrobe-btn');
+    this.titleLeaderboardBtn = requireElement<HTMLButtonElement>('title-leaderboard-btn');
 
     this.hud = requireElement<HTMLElement>('hud');
     this.scorePill = requireElement<HTMLElement>('score-pill');
@@ -200,6 +289,7 @@ export class GameUI {
     this.wedgesPill = requireElement<HTMLElement>('wedges-pill');
     this.tumblesPill = requireElement<HTMLElement>('tumbles-pill');
     this.timerPill = requireElement<HTMLElement>('timer-pill');
+    this.musicBtn = requireElement<HTMLButtonElement>('music-btn');
     this.muteBtn = requireElement<HTMLButtonElement>('mute-btn');
     this.resetBtn = requireElement<HTMLButtonElement>('reset-btn');
     this.tuneBtn = requireElement<HTMLButtonElement>('tune-btn');
@@ -218,21 +308,50 @@ export class GameUI {
     this.gameoverOverlay = requireElement<HTMLElement>('gameover-overlay');
     this.gameoverBadge = requireElement<HTMLElement>('gameover-badge');
     this.gameoverTitle = requireElement<HTMLElement>('gameover-title');
+    this.goModeTag = requireElement<HTMLElement>('go-mode-tag');
+    this.goUnlocks = requireElement<HTMLElement>('go-unlocks');
+    this.goUnlocksList = requireElement<HTMLElement>('go-unlocks-list');
     this.goScore = requireElement<HTMLElement>('go-score');
     this.goBest = requireElement<HTMLElement>('go-best');
     this.goDistance = requireElement<HTMLElement>('go-distance');
     this.goSteps = requireElement<HTMLElement>('go-steps');
     this.goWedges = requireElement<HTMLElement>('go-wedges');
+    this.goStrikes = requireElement<HTMLElement>('go-strikes');
+    this.goCloseCalls = requireElement<HTMLElement>('go-closecalls');
     this.goTumbles = requireElement<HTMLElement>('go-tumbles');
     this.goTime = requireElement<HTMLElement>('go-time');
     this.goZone = requireElement<HTMLElement>('go-zone');
     this.playAgainBtn = requireElement<HTMLButtonElement>('play-again-btn');
+    this.shareScoreBtn = requireElement<HTMLButtonElement>('share-score-btn');
+    this.goWardrobeBtn = requireElement<HTMLButtonElement>('go-wardrobe-btn');
+    this.goLeaderboardBtn = requireElement<HTMLButtonElement>('go-leaderboard-btn');
+
+    this.wardrobeOverlay = requireElement<HTMLElement>('wardrobe-overlay');
+    this.closeWardrobeBtn = requireElement<HTMLButtonElement>('close-wardrobe-btn');
+    this.wardrobeStatsSummary = requireElement<HTMLElement>('wardrobe-stats-summary');
+    this.wardrobeCheeseGrid = requireElement<HTMLElement>('wardrobe-cheese-grid');
+    this.wardrobeHatGrid = requireElement<HTMLElement>('wardrobe-hat-grid');
+    this.wardrobeScarfGrid = requireElement<HTMLElement>('wardrobe-scarf-grid');
+
+    this.leaderboardOverlay = requireElement<HTMLElement>('leaderboard-overlay');
+    this.closeLeaderboardBtn = requireElement<HTMLButtonElement>('close-leaderboard-btn');
+    this.lbTabDaily = requireElement<HTMLButtonElement>('lb-tab-daily');
+    this.lbTabAllTime = requireElement<HTMLButtonElement>('lb-tab-alltime');
+    this.lbDailySubtitle = requireElement<HTMLElement>('lb-daily-subtitle');
+    this.lbNicknameInput = requireElement<HTMLInputElement>('lb-nickname-input');
+    this.lbNicknameSaveBtn = requireElement<HTMLButtonElement>('lb-nickname-save-btn');
+    this.lbList = requireElement<HTMLElement>('lb-list');
 
     this.buildTuningSliders(initialConfig);
     this.bindEvents();
   }
 
-  public showTitle(bestScore = 0, bestDistance = 0): void {
+  public showTitle(profile: PlayerProfile, mode: GameMode, dailyLabel: string): void {
+    this.profile = profile;
+    this.currentMode = mode;
+    this.dailyLabel = dailyLabel;
+
+    this.closeModals();
     this.titleOverlay.classList.remove('hidden');
     this.hud.classList.add('hidden');
     this.gameoverOverlay.classList.add('hidden');
@@ -244,20 +363,12 @@ export class GameUI {
       this.toggleTuningPanel(false);
     }
 
-    if (this.titleBestScore) {
-      const safeBest = Math.max(0, Math.round(bestScore));
-      const safeDist = Math.max(0, Math.floor(bestDistance));
-      if (safeBest > 0) {
-        const distSegment = safeDist > 0 ? ` • ${formatInt(safeDist)}m` : '';
-        this.titleBestScore.textContent = `🏆 Best: ${formatInt(safeBest)}${distSegment}`;
-        this.titleBestScore.classList.remove('hidden');
-      } else {
-        this.titleBestScore.classList.add('hidden');
-      }
-    }
+    this.setMode(mode, dailyLabel);
+    this.syncProfile(profile);
   }
 
   public showPlaying(): void {
+    this.closeModals();
     this.titleOverlay.classList.add('hidden');
     this.gameoverOverlay.classList.add('hidden');
     this.hud.classList.remove('hidden');
@@ -265,6 +376,8 @@ export class GameUI {
   }
 
   public showGameOver(stats: GameOverStats): void {
+    this.lastGameOverStats = stats;
+    this.closeModals();
     this.titleOverlay.classList.add('hidden');
     this.hud.classList.add('hidden');
     this.jumpGauge.classList.add('hidden');
@@ -289,16 +402,41 @@ export class GameUI {
       this.gameoverTitle.textContent = 'Game Over!';
     }
 
+    this.goModeTag.textContent =
+      stats.mode === 'daily'
+        ? `📅 ${stats.dailyLabel || this.dailyLabel}`
+        : '☀️ Classic Skyway';
+
+    // Newly Unlocked golden callout
+    this.goUnlocksList.textContent = '';
+    if (stats.newlyUnlocked && stats.newlyUnlocked.length > 0) {
+      for (const label of stats.newlyUnlocked) {
+        const chip = document.createElement('span');
+        chip.className =
+          'rounded-full border border-yellow-300/65 bg-yellow-400/20 px-2.5 py-0.5 text-[11px] font-extrabold text-yellow-100';
+        chip.textContent = label;
+        this.goUnlocksList.append(chip);
+      }
+      this.goUnlocks.classList.remove('hidden');
+    } else {
+      this.goUnlocks.classList.add('hidden');
+    }
+
     this.goScore.textContent = formatInt(stats.score);
     this.goBest.textContent = formatInt(stats.bestScore);
     this.goDistance.textContent = `${formatInt(stats.distanceMeters)}m`;
     this.goSteps.textContent = formatInt(stats.stepsCleared);
     this.goWedges.textContent = formatInt(stats.wedgesCollected);
+    this.goStrikes.textContent = formatInt(stats.strikes);
+    this.goCloseCalls.textContent = formatInt(stats.closeCalls);
     this.goTumbles.textContent = formatInt(stats.tumbles);
     this.goTime.textContent = formatTime(stats.elapsedSec);
-    this.goZone.textContent =
-      stats.tier > 0 ? `${stats.zoneName} (T${stats.tier})` : stats.zoneName;
 
+    const tierTag = stats.tier > 0 ? ` (T${stats.tier})` : '';
+    const biomeSegment = stats.biomeName ? ` • ${stats.biomeName}` : '';
+    this.goZone.textContent = `${stats.zoneName}${tierTag}${biomeSegment}`;
+
+    this.resetShareButtonLabel();
     this.gameoverOverlay.classList.remove('hidden');
   }
 
@@ -309,13 +447,19 @@ export class GameUI {
       this.scorePill.textContent = scoreText;
     }
 
-    const showStreak = snapshot.streakMultiplier > 1.001;
+    const showStreak = snapshot.streakMultiplier > 1.001 || snapshot.feverActive;
     if (showStreak !== this.lastStreakVisible) {
       this.lastStreakVisible = showStreak;
       this.streakPill.classList.toggle('hidden', !showStreak);
     }
+    if (snapshot.feverActive !== this.lastFeverActive) {
+      this.lastFeverActive = snapshot.feverActive;
+      this.streakPill.classList.toggle('fever-active', snapshot.feverActive);
+    }
     if (showStreak) {
-      const streakText = `🔥 ${snapshot.streakMultiplier.toFixed(1)}x`;
+      const streakText = snapshot.feverActive
+        ? `⚡ FEVER ${snapshot.streakMultiplier.toFixed(1)}x`
+        : `🔥 ${snapshot.streakMultiplier.toFixed(1)}x`;
       if (streakText !== this.lastStreakText) {
         this.lastStreakText = streakText;
         this.streakPill.textContent = streakText;
@@ -329,7 +473,9 @@ export class GameUI {
     }
 
     const distMeters = Math.max(0, Math.floor(snapshot.distanceMeters));
-    const zoneText = `${snapshot.zoneName} • ${formatInt(distMeters)}m`;
+    const biomeIcon = BIOME_ICONS[snapshot.biomeId] ?? '☀️';
+    const modePrefix = snapshot.mode === 'daily' ? `${snapshot.dailyLabel} • ` : '';
+    const zoneText = `${modePrefix}${biomeIcon} ${snapshot.biomeName} • ${snapshot.zoneName} • ${formatInt(distMeters)}m`;
     if (zoneText !== this.lastZoneText) {
       this.lastZoneText = zoneText;
       this.zonePill.textContent = zoneText;
@@ -450,7 +596,6 @@ export class GameUI {
     const padTop = 76;
     const padBottom = 84;
 
-    // Slight staggered offset so rapid consecutive popups remain crisp and readable
     const slot = this.popupSequence++ % 5;
     const jitterX = (slot - 2) * 14;
     const jitterY = -(slot % 3) * 10;
@@ -490,6 +635,39 @@ export class GameUI {
     this.muteBtn.title = muted ? 'Unmute Audio (M)' : 'Mute Audio (M)';
   }
 
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicBtn.textContent = enabled ? '🎵' : '🔕';
+    this.musicBtn.setAttribute('aria-pressed', String(enabled));
+    this.musicBtn.classList.toggle('opacity-55', !enabled);
+    this.musicBtn.classList.toggle('border-amber-300/40', enabled);
+    this.musicBtn.classList.toggle('border-white/15', !enabled);
+    this.musicBtn.title = enabled ? 'Mute Music' : 'Enable Music';
+  }
+
+  public setMode(mode: GameMode, dailyLabel: string): void {
+    this.currentMode = mode;
+    this.dailyLabel = dailyLabel;
+    this.modeDailyLabel.textContent = dailyLabel;
+
+    this.modeClassicBtn.classList.toggle('mode-active', mode === 'classic');
+    this.modeDailyBtn.classList.toggle('mode-active', mode === 'daily');
+    this.modeClassicBtn.setAttribute('aria-pressed', String(mode === 'classic'));
+    this.modeDailyBtn.setAttribute('aria-pressed', String(mode === 'daily'));
+
+    this.updateTitleBestDisplay();
+  }
+
+  public syncProfile(profile: PlayerProfile): void {
+    this.profile = profile;
+    if (document.activeElement !== this.lbNicknameInput) {
+      this.lbNicknameInput.value = profile.nickname;
+    }
+    this.updateTitleBestDisplay();
+    if (!this.wardrobeOverlay.classList.contains('hidden')) {
+      this.renderWardrobe();
+    }
+  }
+
   public toggleTuningPanel(forceOpen?: boolean): boolean {
     const nextOpen = forceOpen !== undefined ? forceOpen : !this.tuningOpen;
     const changed = nextOpen !== this.tuningOpen;
@@ -517,6 +695,286 @@ export class GameUI {
       binding.input.value = String(value);
       binding.readout.textContent = formatSliderValue(value, binding.spec);
     }
+  }
+
+  private updateTitleBestDisplay(): void {
+    if (!this.titleBestScore || !this.profile) return;
+
+    const p = this.profile;
+    if (this.currentMode === 'daily') {
+      const todayKey = getDailySeedInfo().dateKey;
+      const dailyScore =
+        p.dailyBestDate === todayKey ? Math.max(0, Math.round(p.dailyBestScore)) : 0;
+      if (dailyScore > 0) {
+        this.titleBestScore.textContent = `📅 ${this.dailyLabel} Best: ${formatInt(dailyScore)} • 🏆 All-Time: ${formatInt(p.bestScore)}`;
+        this.titleBestScore.classList.remove('hidden');
+      } else if (p.bestScore > 0) {
+        this.titleBestScore.textContent = `📅 ${this.dailyLabel} Ready • 🏆 All-Time: ${formatInt(p.bestScore)}`;
+        this.titleBestScore.classList.remove('hidden');
+      } else {
+        this.titleBestScore.classList.add('hidden');
+      }
+      return;
+    }
+
+    const safeBest = Math.max(0, Math.round(p.bestScore));
+    const safeDist = Math.max(0, Math.floor(p.bestDistance));
+    if (safeBest > 0) {
+      const distSegment = safeDist > 0 ? ` • ${formatInt(safeDist)}m` : '';
+      this.titleBestScore.textContent = `🏆 Best: ${formatInt(safeBest)}${distSegment}`;
+      this.titleBestScore.classList.remove('hidden');
+    } else {
+      this.titleBestScore.classList.add('hidden');
+    }
+  }
+
+  private closeModals(): void {
+    this.wardrobeOverlay.classList.add('hidden');
+    this.leaderboardOverlay.classList.add('hidden');
+  }
+
+  private openWardrobe(): void {
+    this.leaderboardOverlay.classList.add('hidden');
+    this.renderWardrobe();
+    this.wardrobeOverlay.classList.remove('hidden');
+  }
+
+  private renderWardrobe(): void {
+    const p = this.profile;
+    if (!p) return;
+
+    this.wardrobeStatsSummary.textContent =
+      `🧀 ${formatInt(p.totalWedges)} Wedges • 🏆 ${formatInt(p.bestScore)} Best • 📏 ${formatInt(p.bestDistance)}m • 🎳 ${formatInt(p.totalStrikes)} Strike${p.totalStrikes === 1 ? '' : 's'}`;
+
+    this.renderCosmeticCategory(
+      this.wardrobeCheeseGrid,
+      COSMETIC_CATALOG.cheese,
+      p,
+      p.loadout.cheese,
+      (id) => this.selectCosmetic('cheese', id),
+    );
+    this.renderCosmeticCategory(
+      this.wardrobeHatGrid,
+      COSMETIC_CATALOG.hats,
+      p,
+      p.loadout.hat,
+      (id) => this.selectCosmetic('hat', id),
+    );
+    this.renderCosmeticCategory(
+      this.wardrobeScarfGrid,
+      COSMETIC_CATALOG.scarves,
+      p,
+      p.loadout.scarf,
+      (id) => this.selectCosmetic('scarf', id),
+    );
+  }
+
+  private renderCosmeticCategory<T extends string>(
+    container: HTMLElement,
+    items: readonly CosmeticItemSpec<T>[],
+    profile: PlayerProfile,
+    equippedId: T,
+    onEquip: (id: T) => void,
+  ): void {
+    container.textContent = '';
+
+    for (const item of items) {
+      const unlocked = isCosmeticUnlocked(profile, item);
+      const equipped = equippedId === item.id;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.disabled = !unlocked;
+      btn.className = [
+        'cosmetic-swatch flex flex-col items-center gap-1.5 rounded-2xl border p-2.5 text-center',
+        equipped
+          ? 'equipped cursor-pointer'
+          : unlocked
+            ? 'cursor-pointer border-white/15 bg-white/6 hover:border-amber-300/55 hover:bg-white/10'
+            : 'locked border-white/8 bg-slate-900/60',
+      ].join(' ');
+
+      // Dual-tone visual swatch circle
+      const swatch = document.createElement('div');
+      swatch.className =
+        'relative flex h-10 w-10 items-center justify-center rounded-full border-2 border-white/25 shadow-inner';
+      swatch.style.background = `linear-gradient(135deg, ${item.previewColor} 0%, ${item.previewColor} 56%, ${item.accentColor} 56%, ${item.accentColor} 100%)`;
+
+      if (!unlocked) {
+        const lockBadge = document.createElement('span');
+        lockBadge.className =
+          'flex h-5 w-5 items-center justify-center rounded-full bg-slate-950/85 text-[10px]';
+        lockBadge.textContent = '🔒';
+        swatch.append(lockBadge);
+      } else if (equipped) {
+        const checkBadge = document.createElement('span');
+        checkBadge.className =
+          'flex h-5 w-5 items-center justify-center rounded-full bg-amber-300 text-[11px] font-black text-slate-950 shadow';
+        checkBadge.textContent = '✓';
+        swatch.append(checkBadge);
+      }
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'text-xs font-extrabold leading-tight text-amber-50';
+      nameEl.textContent = item.name;
+
+      const statusEl = document.createElement('div');
+      statusEl.className = equipped
+        ? 'rounded-full bg-amber-400/25 px-2 py-0.5 text-[10px] font-black text-amber-200'
+        : unlocked
+          ? 'text-[10px] font-semibold text-emerald-300/90'
+          : 'text-[10px] font-semibold text-amber-100/65';
+      statusEl.textContent = equipped
+        ? 'Equipped'
+        : unlocked
+          ? 'Unlocked'
+          : getCosmeticProgressLabel(profile, item);
+
+      btn.append(swatch, nameEl, statusEl);
+
+      if (unlocked) {
+        btn.addEventListener('click', () => {
+          btn.blur();
+          onEquip(item.id);
+        });
+      }
+
+      container.append(btn);
+    }
+  }
+
+  private selectCosmetic(
+    category: 'cheese' | 'hat' | 'scarf',
+    id: CheeseSkinId | HatId | ScarfId,
+  ): void {
+    if (!this.profile) return;
+    const nextLoadout: CosmeticLoadout = {
+      ...this.profile.loadout,
+      [category]: id,
+    };
+    this.profile = {
+      ...this.profile,
+      loadout: nextLoadout,
+    };
+    this.callbacks.onSelectCosmetic(nextLoadout);
+    this.renderWardrobe();
+  }
+
+  private openLeaderboard(defaultScope?: LeaderboardScope): void {
+    this.wardrobeOverlay.classList.add('hidden');
+    if (this.profile) {
+      this.lbNicknameInput.value = this.profile.nickname;
+    }
+    this.activeLbScope =
+      defaultScope ?? (this.currentMode === 'daily' ? 'daily' : 'allTime');
+    this.leaderboardOverlay.classList.remove('hidden');
+    void this.refreshLeaderboard(this.activeLbScope);
+  }
+
+  private async refreshLeaderboard(scope: LeaderboardScope): Promise<void> {
+    this.activeLbScope = scope;
+    this.lbTabDaily.classList.toggle('mode-active', scope === 'daily');
+    this.lbTabAllTime.classList.toggle('mode-active', scope === 'allTime');
+    this.lbDailySubtitle.textContent =
+      scope === 'daily'
+        ? `${this.dailyLabel} • Shared Seed Challenge`
+        : 'All-Time Top SkyWheel Rollers';
+
+    const nonce = ++this.lbRequestNonce;
+    this.lbList.textContent = '';
+    const loading = document.createElement('div');
+    loading.className = 'py-8 text-center text-xs font-semibold text-amber-100/65';
+    loading.textContent = 'Loading rankings...';
+    this.lbList.append(loading);
+
+    try {
+      const entries = await this.callbacks.onRequestLeaderboard(scope);
+      if (nonce !== this.lbRequestNonce) return;
+      this.renderLeaderboardRows(entries);
+    } catch {
+      if (nonce !== this.lbRequestNonce) return;
+      this.lbList.textContent = '';
+      const err = document.createElement('div');
+      err.className = 'py-8 text-center text-xs font-semibold text-rose-200/85';
+      err.textContent = 'Could not load rankings right now.';
+      this.lbList.append(err);
+    }
+  }
+
+  private renderLeaderboardRows(entries: LeaderboardEntry[]): void {
+    this.lbList.textContent = '';
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'py-8 text-center text-xs font-semibold text-amber-100/65';
+      empty.textContent = 'No runs recorded yet. Roll out to claim #1!';
+      this.lbList.append(empty);
+      return;
+    }
+
+    entries.forEach((entry, idx) => {
+      const rank = idx + 1;
+      const row = document.createElement('div');
+      row.className = [
+        'flex items-center justify-between gap-2 rounded-xl border px-3 py-2',
+        entry.isPlayer
+          ? 'border-amber-300/65 bg-amber-400/18 text-amber-100 shadow-[0_4px_14px_rgba(245,158,11,0.2)]'
+          : 'border-white/8 bg-white/4 text-amber-50/90',
+      ].join(' ');
+
+      const left = document.createElement('div');
+      left.className = 'flex min-w-0 items-center gap-2.5';
+
+      const rankBadge = document.createElement('span');
+      rankBadge.className = 'w-7 shrink-0 text-center font-mono text-xs font-black';
+      rankBadge.textContent =
+        rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : `#${rank}`;
+
+      const tagEl = document.createElement('span');
+      tagEl.className = 'truncate font-mono text-xs font-black tracking-wider';
+      tagEl.textContent = entry.tag;
+
+      left.append(rankBadge, tagEl);
+
+      if (entry.isPlayer) {
+        const youBadge = document.createElement('span');
+        youBadge.className =
+          'rounded-full bg-amber-300 px-1.5 py-0.5 text-[9px] font-black text-slate-950 uppercase';
+        youBadge.textContent = 'YOU';
+        left.append(youBadge);
+      }
+
+      const right = document.createElement('div');
+      right.className = 'flex shrink-0 items-center gap-3 font-mono tabular-nums';
+
+      const distEl = document.createElement('span');
+      distEl.className = 'text-[11px] font-semibold text-sky-200/80';
+      distEl.textContent = `${formatInt(entry.distanceMeters)}m`;
+
+      const scoreEl = document.createElement('span');
+      scoreEl.className = 'min-w-14 text-right text-xs font-black text-amber-300';
+      scoreEl.textContent = formatInt(entry.score);
+
+      right.append(distEl, scoreEl);
+      row.append(left, right);
+      this.lbList.append(row);
+    });
+  }
+
+  private commitNickname(): void {
+    const clean = sanitizeNickname(this.lbNicknameInput.value);
+    this.lbNicknameInput.value = clean;
+    if (this.profile) {
+      this.profile = { ...this.profile, nickname: clean };
+    }
+    this.callbacks.onNicknameChange(clean);
+  }
+
+  private resetShareButtonLabel(): void {
+    if (this.shareResetTimerId !== null) {
+      window.clearTimeout(this.shareResetTimerId);
+      this.shareResetTimerId = null;
+    }
+    this.shareScoreBtn.textContent = '📋 Share Score';
   }
 
   private removeScorePopup(el: HTMLElement): void {
@@ -673,9 +1131,123 @@ export class GameUI {
       this.callbacks.onPlay();
     });
 
+    this.modeClassicBtn.addEventListener('click', () => {
+      this.modeClassicBtn.blur();
+      if (this.currentMode !== 'classic') {
+        this.setMode('classic', this.dailyLabel);
+        this.callbacks.onModeChange('classic');
+      }
+    });
+
+    this.modeDailyBtn.addEventListener('click', () => {
+      this.modeDailyBtn.blur();
+      if (this.currentMode !== 'daily') {
+        this.setMode('daily', this.dailyLabel);
+        this.callbacks.onModeChange('daily');
+      }
+    });
+
+    this.titleWardrobeBtn.addEventListener('click', () => {
+      this.titleWardrobeBtn.blur();
+      this.openWardrobe();
+    });
+
+    this.titleLeaderboardBtn.addEventListener('click', () => {
+      this.titleLeaderboardBtn.blur();
+      this.openLeaderboard();
+    });
+
     this.playAgainBtn.addEventListener('click', () => {
       this.playAgainBtn.blur();
       this.callbacks.onRestartRun();
+    });
+
+    this.shareScoreBtn.addEventListener('click', async () => {
+      this.shareScoreBtn.blur();
+      if (!this.lastGameOverStats) return;
+      const copied = await this.callbacks.onShareScore(this.lastGameOverStats);
+      if (this.shareResetTimerId !== null) {
+        window.clearTimeout(this.shareResetTimerId);
+      }
+      this.shareScoreBtn.textContent = copied ? '✓ Copied!' : 'Copy Failed';
+      this.shareResetTimerId = window.setTimeout(() => {
+        this.shareScoreBtn.textContent = '📋 Share Score';
+        this.shareResetTimerId = null;
+      }, 2200);
+    });
+
+    this.goWardrobeBtn.addEventListener('click', () => {
+      this.goWardrobeBtn.blur();
+      this.openWardrobe();
+    });
+
+    this.goLeaderboardBtn.addEventListener('click', () => {
+      this.goLeaderboardBtn.blur();
+      this.openLeaderboard(
+        this.lastGameOverStats?.mode === 'daily' ? 'daily' : 'allTime',
+      );
+    });
+
+    this.closeWardrobeBtn.addEventListener('click', () => {
+      this.closeWardrobeBtn.blur();
+      this.wardrobeOverlay.classList.add('hidden');
+    });
+
+    this.wardrobeOverlay.addEventListener('click', (e) => {
+      if (e.target === this.wardrobeOverlay) {
+        this.wardrobeOverlay.classList.add('hidden');
+      }
+    });
+
+    this.closeLeaderboardBtn.addEventListener('click', () => {
+      this.closeLeaderboardBtn.blur();
+      this.leaderboardOverlay.classList.add('hidden');
+    });
+
+    this.leaderboardOverlay.addEventListener('click', (e) => {
+      if (e.target === this.leaderboardOverlay) {
+        this.leaderboardOverlay.classList.add('hidden');
+      }
+    });
+
+    this.lbTabDaily.addEventListener('click', () => {
+      this.lbTabDaily.blur();
+      void this.refreshLeaderboard('daily');
+    });
+
+    this.lbTabAllTime.addEventListener('click', () => {
+      this.lbTabAllTime.blur();
+      void this.refreshLeaderboard('allTime');
+    });
+
+    this.lbNicknameSaveBtn.addEventListener('click', () => {
+      this.lbNicknameSaveBtn.blur();
+      this.commitNickname();
+      void this.refreshLeaderboard(this.activeLbScope);
+    });
+
+    this.lbNicknameInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        this.commitNickname();
+        this.lbNicknameInput.blur();
+        void this.refreshLeaderboard(this.activeLbScope);
+      } else if (e.key === 'Escape') {
+        this.lbNicknameInput.blur();
+      }
+    });
+
+    this.lbNicknameInput.addEventListener('keyup', (e) => {
+      e.stopPropagation();
+    });
+
+    this.lbNicknameInput.addEventListener('blur', () => {
+      this.commitNickname();
+    });
+
+    this.musicBtn.addEventListener('click', () => {
+      this.musicBtn.blur();
+      this.callbacks.onToggleMusic();
     });
 
     this.muteBtn.addEventListener('click', () => {
@@ -706,6 +1278,15 @@ export class GameUI {
     this.restartCourseBtn.addEventListener('click', () => {
       this.restartCourseBtn.blur();
       this.callbacks.onRestartRun();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!this.wardrobeOverlay.classList.contains('hidden')) {
+        this.wardrobeOverlay.classList.add('hidden');
+      } else if (!this.leaderboardOverlay.classList.contains('hidden')) {
+        this.leaderboardOverlay.classList.add('hidden');
+      }
     });
   }
 }

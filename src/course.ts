@@ -30,6 +30,13 @@ const PIN_CHECK_RANGE_SQ = 24 * 24;
 const FALL_Y_OFFSET = 11.0;
 const RECOVERY_WHEEL_CLEARANCE = 0.72;
 const RECOVERY_EDGE_MARGIN = 0.65;
+const BOOST_PAD_COOLDOWN = 1.5;
+const BOUNCE_PAD_COOLDOWN = 0.5;
+const EDGE_DANGER_MAX_HALF_WIDTH = 2.105; // width <= 4.2m
+const EDGE_DANGER_MARGIN = 0.38;
+
+const scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const scratchQuat = new THREE.Quaternion();
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -179,6 +186,7 @@ function computeSafeRecovery(
 export function createEndlessCourse(
   textures: GameTextures,
   physics: EndlessCoursePhysicsAdapter,
+  initialSeed?: number,
 ): EndlessCourseController {
   const group = new THREE.Group();
   group.name = 'SkyWheelEndlessCourse';
@@ -186,7 +194,8 @@ export function createEndlessCourse(
   const pool = new CourseAssetPool(textures);
   const chunks: CourseChunk[] = [];
 
-  let rng = createMulberry32(makeFreshSeed());
+  let currentSeed: number | undefined = initialSeed;
+  let rng = createMulberry32(initialSeed !== undefined ? initialSeed : makeFreshSeed());
   let highestSegment = -1;
   let totalDisposedChunks = 0;
   let prevArchetype: ChunkArchetype | null = null;
@@ -195,6 +204,8 @@ export function createEndlessCourse(
   let stepIdCounter = 0;
   let wedgeIdCounter = 0;
   let pinIdCounter = 0;
+  let boostPadIdCounter = 0;
+  let bouncePadIdCounter = 0;
   let forwardProgressMeters = 0;
   let disposed = false;
 
@@ -202,6 +213,8 @@ export function createEndlessCourse(
     nextStepId: () => ++stepIdCounter,
     nextWedgeId: () => ++wedgeIdCounter,
     nextPinId: () => ++pinIdCounter,
+    nextBoostPadId: () => ++boostPadIdCounter,
+    nextBouncePadId: () => ++bouncePadIdCounter,
   };
 
   function spawnNextChunk(): CourseChunk {
@@ -244,15 +257,18 @@ export function createEndlessCourse(
     }
   }
 
-  function initializeFreshRun(): void {
+  function initializeFreshRun(seed?: number): void {
     clearAllChunks();
-    rng = createMulberry32(makeFreshSeed());
+    const effectiveSeed = seed !== undefined ? seed : makeFreshSeed();
+    rng = createMulberry32(effectiveSeed);
     highestSegment = -1;
     prevArchetype = null;
     nextCursor = { x: 0, y: 0, z: 3.5, yaw: 0, distance: 0 };
     stepIdCounter = 0;
     wedgeIdCounter = 0;
     pinIdCounter = 0;
+    boostPadIdCounter = 0;
+    bouncePadIdCounter = 0;
     forwardProgressMeters = 0;
 
     // Build Start Plaza (Segment 0) + 6 chunks ahead
@@ -262,7 +278,7 @@ export function createEndlessCourse(
   }
 
   // Initial stream at creation
-  initializeFreshRun();
+  initializeFreshRun(initialSeed);
 
   const startSpawnPos: Vec3 = { x: 0, y: 0.72, z: 3.5 };
   const startSpawnYaw = 0;
@@ -357,6 +373,92 @@ export function createEndlessCourse(
       pin.mesh.position.set(pos.x, pos.y, pos.z);
       pin.mesh.quaternion.set(rot.x, rot.y, rot.z, rot.w);
     }
+
+    // 7. Animate Butter Boost Pad chevrons & cooldowns
+    const boostPads = chunk.boostPads;
+    for (let i = 0; i < boostPads.length; i++) {
+      const pad = boostPads[i];
+      if (pad.cooldown > 0) {
+        pad.cooldown = Math.max(0, pad.cooldown - safeDt);
+      }
+      const chevrons = pad.chevrons;
+      for (let j = 0; j < chevrons.length; j++) {
+        const wave = ((elapsed * 2.2 + pad.phase + j * 0.333) % 1 + 1) % 1;
+        // Flow forward from +halfLength*0.65 to -halfLength*0.65
+        const zSpan = pad.halfLength * 1.3;
+        chevrons[j].position.z = zSpan * 0.5 - wave * zSpan;
+        const pulse = 0.85 + Math.sin(wave * Math.PI) * 0.35;
+        chevrons[j].scale.set(pulse, 1, pulse);
+      }
+    }
+
+    // 8. Animate Trampoline Cracker Bounce Pads (compression/rebound spring & cooldown)
+    const bouncePads = chunk.bouncePads;
+    for (let i = 0; i < bouncePads.length; i++) {
+      const pad = bouncePads[i];
+      if (pad.cooldown > 0) {
+        pad.cooldown = Math.max(0, pad.cooldown - safeDt);
+      }
+      if (pad.animProgress > 0) {
+        pad.animProgress += safeDt * 2.5;
+        if (pad.animProgress >= 1) {
+          pad.animProgress = 0;
+          pad.padVisual.scale.set(1, 1, 1);
+          pad.padVisual.position.y = 0.16;
+        } else {
+          const p = pad.animProgress;
+          const damped = Math.exp(-p * 3.2) * Math.sin(p * Math.PI * 3.2);
+          const scaleY = clamp(1 - damped * 0.52, 0.45, 1.48);
+          const scaleXZ = clamp(1 + damped * 0.16, 0.88, 1.18);
+          pad.padVisual.scale.set(scaleXZ, scaleY, scaleXZ);
+          pad.padVisual.position.y = Math.max(0.05, 0.16 - damped * 0.14);
+        }
+      } else {
+        const idleBob = Math.sin(elapsed * 3.2 + pad.phase) * 0.012;
+        pad.padVisual.position.y = 0.16 + idleBob;
+      }
+    }
+
+    // 9. Update Moving Cloud-Ferry kinematic platforms
+    const ferries = chunk.ferries;
+    for (let i = 0; i < ferries.length; i++) {
+      const f = ferries[i];
+      const offset = Math.sin(elapsed * f.speed + f.phase) * f.amplitude;
+      const nx = f.baseCenter.x + f.moveAxis.x * offset;
+      const ny = f.baseCenter.y;
+      const nz = f.baseCenter.z + f.moveAxis.z * offset;
+      f.body.setNextKinematicTranslation({ x: nx, y: ny, z: nz });
+      f.group.position.set(nx, ny, nz);
+      f.stepZone.centerX = nx;
+      f.stepZone.centerZ = nz;
+    }
+
+    // 10. Update Swinging Pendulum kinematic hazards
+    const pendulums = chunk.pendulums;
+    for (let i = 0; i < pendulums.length; i++) {
+      const p = pendulums[i];
+      const angle = Math.sin(elapsed * p.speed + p.phase) * p.maxAngle;
+      p.pivotGroup.rotation.set(0, p.yaw, angle, 'YXZ');
+
+      const localX = Math.sin(angle) * p.armLength;
+      const localY = -Math.cos(angle) * p.armLength;
+      const rightX = Math.cos(p.yaw);
+      const rightZ = -Math.sin(p.yaw);
+
+      p.body.setNextKinematicTranslation({
+        x: p.pivotPos.x + rightX * localX,
+        y: p.pivotPos.y + localY,
+        z: p.pivotPos.z + rightZ * localX,
+      });
+      scratchEuler.set(0, p.yaw, angle, 'YXZ');
+      scratchQuat.setFromEuler(scratchEuler);
+      p.body.setNextKinematicRotation({
+        x: scratchQuat.x,
+        y: scratchQuat.y,
+        z: scratchQuat.z,
+        w: scratchQuat.w,
+      });
+    }
   }
 
   function update(
@@ -371,6 +473,10 @@ export function createEndlessCourse(
     const newMilestones: { segmentIndex: number; name: string; worldPos: Vec3 }[] = [];
     const newWedges: { id: number; worldPos: Vec3 }[] = [];
     const newPins: { id: number; worldPos: Vec3 }[] = [];
+    const newStrikes: { id: number; worldPos: Vec3 }[] = [];
+    const boostPadHits: { id: number; worldPos: Vec3; dirYaw: number }[] = [];
+    const bouncePadHits: { id: number; worldPos: Vec3; impulse: number }[] = [];
+    let nearEdgeDanger = false;
 
     if (disposed || chunks.length === 0) {
       const fallbackTier: DifficultyTierInfo = getTierInfo(0);
@@ -379,6 +485,10 @@ export function createEndlessCourse(
         newMilestones,
         newWedges,
         newPins,
+        newStrikes,
+        boostPadHits,
+        bouncePadHits,
+        nearEdgeDanger,
         tierInfo: fallbackTier,
         fallY: startFallY,
         safeRecoveryPos: { ...startSpawnPos },
@@ -409,13 +519,11 @@ export function createEndlessCourse(
       const segDelta = Math.abs(chunk.segmentIndex - activeChunk.segmentIndex);
       if (segDelta > 1) continue;
 
-      // 3a. Per-step / platform / ramp / seesaw detection (only when grounded!)
+      // 3a. Per-step / platform / ramp / seesaw detection + Edge-Rider danger signal (only when grounded!)
       if (playerGrounded) {
         const zones = chunk.stepZones;
         for (let i = 0; i < zones.length; i++) {
           const z = zones[i];
-          if (z.visited) continue;
-
           if (playerPos.y < z.minTopY - 0.35 || playerPos.y > z.maxTopY + 1.85) continue;
 
           const dx = playerPos.x - z.centerX;
@@ -427,13 +535,28 @@ export function createEndlessCourse(
           const localX = dx * rightX + dz * rightZ;
           const localAlong = dx * fwdX + dz * fwdZ;
 
-          if (Math.abs(localX) <= z.halfWidth + 0.35 && Math.abs(localAlong) <= z.halfLength + 0.35) {
+          if (
+            !z.visited &&
+            Math.abs(localX) <= z.halfWidth + 0.35 &&
+            Math.abs(localAlong) <= z.halfLength + 0.35
+          ) {
             z.visited = true;
             newSteps.push({
               id: z.id,
               worldPos: { x: playerPos.x, y: playerPos.y + 0.55, z: playerPos.z },
               isGapLanding: z.isGapLanding,
             });
+          }
+
+          // Edge-Rider Close-Call signal: narrow deck/bridge (width <= 4.2m) & within 0.38m of edge
+          if (
+            !nearEdgeDanger &&
+            z.halfWidth <= EDGE_DANGER_MAX_HALF_WIDTH &&
+            Math.abs(localAlong) <= z.halfLength + 0.25 &&
+            Math.abs(localX) <= z.halfWidth + 0.25 &&
+            Math.abs(localX) >= Math.max(0, z.halfWidth - EDGE_DANGER_MARGIN)
+          ) {
+            nearEdgeDanger = true;
           }
         }
       }
@@ -507,9 +630,86 @@ export function createEndlessCourse(
 
         if (upY < PIN_TILT_COS_THRESHOLD || movedSq > PIN_MOVE_DIST_SQ) {
           pin.knocked = true;
+          chunk.pinKnockedCount += 1;
           newPins.push({
             id: pin.id,
             worldPos: { x: pPos.x, y: pPos.y + 0.35, z: pPos.z },
+          });
+
+          if (
+            !chunk.strikeEmitted &&
+            chunk.pins.length >= 6 &&
+            chunk.pinKnockedCount >= chunk.pins.length
+          ) {
+            chunk.strikeEmitted = true;
+            newStrikes.push({
+              id: chunk.segmentIndex,
+              worldPos: chunk.strikeWorldPos
+                ? { ...chunk.strikeWorldPos }
+                : { x: pPos.x, y: pPos.y + 0.9, z: pPos.z },
+            });
+          }
+        }
+      }
+
+      // 3e. Butter Boost Pad detection (1.5s re-trigger cooldown)
+      if (playerGrounded) {
+        const boostPads = chunk.boostPads;
+        for (let i = 0; i < boostPads.length; i++) {
+          const pad = boostPads[i];
+          if (pad.cooldown > 0) continue;
+          if (playerPos.y < pad.topY - 0.35 || playerPos.y > pad.topY + 1.5) continue;
+
+          const dx = playerPos.x - pad.center.x;
+          const dz = playerPos.z - pad.center.z;
+          const rightX = Math.cos(pad.yaw);
+          const rightZ = -Math.sin(pad.yaw);
+          const fwdX = -Math.sin(pad.yaw);
+          const fwdZ = -Math.cos(pad.yaw);
+          const localX = dx * rightX + dz * rightZ;
+          const localAlong = dx * fwdX + dz * fwdZ;
+
+          if (
+            Math.abs(localX) <= pad.halfWidth + 0.3 &&
+            Math.abs(localAlong) <= pad.halfLength + 0.25
+          ) {
+            pad.cooldown = BOOST_PAD_COOLDOWN;
+            boostPadHits.push({
+              id: pad.id,
+              worldPos: { x: playerPos.x, y: pad.topY + 0.45, z: playerPos.z },
+              dirYaw: pad.yaw,
+            });
+          }
+        }
+      }
+
+      // 3f. Trampoline Cracker Bounce Pad detection (0.5s cooldown + visual compress/rebound)
+      const bouncePads = chunk.bouncePads;
+      for (let i = 0; i < bouncePads.length; i++) {
+        const pad = bouncePads[i];
+        if (pad.cooldown > 0) continue;
+        const maxTriggerY = pad.topY + (playerGrounded ? 1.45 : 1.05);
+        if (playerPos.y < pad.topY - 0.3 || playerPos.y > maxTriggerY) continue;
+
+        const dx = playerPos.x - pad.center.x;
+        const dz = playerPos.z - pad.center.z;
+        const rightX = Math.cos(pad.yaw);
+        const rightZ = -Math.sin(pad.yaw);
+        const fwdX = -Math.sin(pad.yaw);
+        const fwdZ = -Math.cos(pad.yaw);
+        const localX = dx * rightX + dz * rightZ;
+        const localAlong = dx * fwdX + dz * fwdZ;
+
+        if (
+          Math.abs(localX) <= pad.halfWidth + 0.35 &&
+          Math.abs(localAlong) <= pad.halfLength + 0.35
+        ) {
+          pad.cooldown = BOUNCE_PAD_COOLDOWN;
+          pad.animProgress = 0.001;
+          bouncePadHits.push({
+            id: pad.id,
+            worldPos: { x: pad.center.x, y: pad.topY + 0.35, z: pad.center.z },
+            impulse: pad.impulse,
           });
         }
       }
@@ -523,6 +723,10 @@ export function createEndlessCourse(
       newMilestones,
       newWedges,
       newPins,
+      newStrikes,
+      boostPadHits,
+      bouncePadHits,
+      nearEdgeDanger,
       tierInfo: activeChunk.tierInfo,
       fallY,
       safeRecoveryPos: recovery.pos,
@@ -531,9 +735,10 @@ export function createEndlessCourse(
     };
   }
 
-  function reset(): void {
+  function reset(seed?: number): void {
     if (disposed) return;
-    initializeFreshRun();
+    currentSeed = seed;
+    initializeFreshRun(seed);
   }
 
   function teleportToSegment(segmentIndex: number): {
@@ -545,7 +750,7 @@ export function createEndlessCourse(
   } {
     const target = Math.max(0, Math.floor(segmentIndex));
     if (chunks.length === 0 || target < chunks[0].segmentIndex) {
-      initializeFreshRun();
+      initializeFreshRun(currentSeed);
     }
 
     while (highestSegment < target + CHUNKS_AHEAD) {
