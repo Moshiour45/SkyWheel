@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { inject } from '@vercel/analytics';
 import { SoundEngine } from './audio';
 import { FollowCamera } from './camera';
 import { GhostCharacter, MouseWheelCharacter } from './character';
@@ -46,6 +47,9 @@ import {
   type WheelPhysicsState,
 } from './types';
 import { GameUI } from './ui';
+
+// Initialize Vercel Web Analytics
+inject();
 
 const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
