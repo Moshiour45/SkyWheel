@@ -25,128 +25,143 @@
       <!-- Click-to-play / Title Overlay -->
       <div
         id="title-overlay"
-        class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-4"
+        class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/48 p-3 backdrop-blur-sm sm:p-5"
       >
         <div
-          class="title-card max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-amber-300/35 bg-slate-950/82 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.55)] ring-1 ring-amber-400/20 backdrop-blur-xl sm:p-7"
+          class="title-card flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-amber-300/35 bg-slate-950/84 shadow-[0_28px_80px_rgba(15,23,42,0.62)] ring-1 ring-amber-400/20 backdrop-blur-xl sm:max-h-[90dvh]"
         >
           <div
-            class="mb-2 inline-flex items-center gap-2 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-[0.18em] text-amber-300 uppercase sm:mb-2.5 sm:px-3.5 sm:text-xs"
+            class="custom-scroll grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:p-7 md:grid-cols-12 md:items-center md:gap-7"
           >
-            <span>🧀</span>
-            <span>Endless 3D Balance Platformer</span>
-          </div>
-          <h1
-            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-4xl font-black tracking-tight text-transparent drop-shadow-[0_3px_14px_rgba(245,158,11,0.35)] sm:text-5xl"
-          >
-            SkyWheel
-          </h1>
-          <p class="mx-auto mt-2 max-w-md text-xs leading-relaxed text-amber-100/85 sm:mt-2.5 sm:text-sm">
-            Roll endlessly across the sky as the wooden course gets harder. Tumbling off the cheese
-            wheel costs points — only falling from the sky ends your run!
-          </p>
+            <!-- Left Hero & Play Column -->
+            <div class="flex flex-col text-center md:col-span-7 md:text-left">
+              <div class="flex flex-wrap items-center justify-center gap-2 md:justify-start">
+                <div
+                  class="inline-flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[11px] font-bold tracking-[0.16em] text-amber-300 uppercase"
+                >
+                  <span>🧀</span>
+                  <span>Endless 3D Sky Platformer</span>
+                </div>
+                <div
+                  id="title-best-score"
+                  class="hidden inline-flex items-center gap-1.5 rounded-full border border-amber-300/45 bg-amber-500/18 px-3 py-1 text-xs font-extrabold tracking-wide text-amber-200 shadow-inner"
+                >
+                  🏆 Best: 0
+                </div>
+              </div>
 
-          <!-- Mode Selector: Classic vs Daily Skyway -->
-          <div
-            class="mt-3.5 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-1.5"
-            role="group"
-            aria-label="Game Mode"
-          >
-            <button
-              id="mode-classic-btn"
-              type="button"
-              class="mode-pill-btn mode-active flex min-h-[40px] cursor-pointer flex-col items-center justify-center rounded-xl border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80 hover:text-amber-100 sm:text-sm"
-            >
-              <span>☀️ Classic Skyway</span>
-              <span class="text-[10px] font-semibold tracking-normal opacity-75">Endless Random</span>
-            </button>
-            <button
-              id="mode-daily-btn"
-              type="button"
-              class="mode-pill-btn flex min-h-[40px] cursor-pointer flex-col items-center justify-center rounded-xl border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80 hover:text-amber-100 sm:text-sm"
-            >
-              <span>📅 Daily Skyway</span>
-              <span id="mode-daily-label" class="text-[10px] font-semibold tracking-normal opacity-75">
-                Daily #1
-              </span>
-            </button>
-          </div>
+              <h1
+                class="mt-2.5 bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-4xl font-black tracking-tight text-transparent drop-shadow-[0_3px_14px_rgba(245,158,11,0.35)] sm:text-5xl"
+              >
+                SkyWheel
+              </h1>
+              <p class="mt-1.5 max-w-lg text-xs leading-relaxed text-amber-100/80 sm:text-sm">
+                Carve endlessly across escalating sky ramps &amp; banked tracks. Tumbling off the
+                wheel costs points — only falling from the sky ends your run.
+              </p>
 
-          <div
-            id="title-best-score"
-            class="mt-3 hidden inline-flex items-center gap-2 rounded-full border border-amber-300/45 bg-amber-400/15 px-3.5 py-1 text-xs font-extrabold tracking-wide text-amber-200 shadow-inner sm:text-sm"
-          >
-            🏆 Best: 0
-          </div>
+              <!-- Mode Selector: Classic vs Daily Skyway -->
+              <div
+                class="mt-4 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-1.5"
+                role="group"
+                aria-label="Game Mode"
+              >
+                <button
+                  id="mode-classic-btn"
+                  type="button"
+                  class="mode-pill-btn mode-active flex min-h-[42px] cursor-pointer flex-col items-center justify-center rounded-xl border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80 hover:text-amber-100 sm:text-sm"
+                >
+                  <span>☀️ Classic Skyway</span>
+                  <span class="text-[10px] font-semibold tracking-normal opacity-75">Endless Random</span>
+                </button>
+                <button
+                  id="mode-daily-btn"
+                  type="button"
+                  class="mode-pill-btn flex min-h-[42px] cursor-pointer flex-col items-center justify-center rounded-xl border border-transparent px-3 py-1.5 text-xs font-extrabold tracking-wide text-amber-100/80 hover:text-amber-100 sm:text-sm"
+                >
+                  <span>📅 Daily Skyway</span>
+                  <span id="mode-daily-label" class="text-[10px] font-semibold tracking-normal opacity-75">
+                    Daily #1
+                  </span>
+                </button>
+              </div>
 
-          <!-- Compact Mouse Rank Badge & 3 Active Missions -->
-          <div id="title-rank-badge" class="mt-3"></div>
-          <div id="title-missions" class="mt-2.5 text-left"></div>
+              <!-- Primary Play CTA + Wardrobe & Leaderboard -->
+              <div class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-stretch">
+                <button
+                  id="play-btn"
+                  class="inline-flex min-h-[48px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-7 py-3 text-base font-black tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0"
+                >
+                  Click to Roll
+                </button>
+                <div class="flex items-stretch gap-2">
+                  <button
+                    id="title-wardrobe-btn"
+                    type="button"
+                    class="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-amber-300/35 bg-white/7 px-3.5 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-300/65 hover:bg-amber-400/18 hover:text-amber-200 sm:flex-none sm:text-sm"
+                  >
+                    <span>🎨</span>
+                    <span>Wardrobe</span>
+                  </button>
+                  <button
+                    id="title-leaderboard-btn"
+                    type="button"
+                    class="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-sky-300/35 bg-white/7 px-3.5 py-2 text-xs font-bold text-sky-100 transition hover:border-sky-300/65 hover:bg-sky-400/18 hover:text-sky-200 sm:flex-none sm:text-sm"
+                  >
+                    <span>🏆</span>
+                    <span>Board</span>
+                  </button>
+                </div>
+              </div>
 
-          <div
-            id="controls-grid"
-            class="controls-grid mt-3 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-3.5 sm:grid-cols-2 sm:gap-2 sm:p-3 sm:text-xs"
-          >
-            <div class="flex items-center gap-2">
-              <kbd class="kbd-badge shrink-0">Mouse</kbd>
-              <span>Aim Camera &amp; Direction</span>
+              <!-- Compact Controls Guide -->
+              <div
+                id="controls-grid"
+                class="controls-grid mt-3.5 grid grid-cols-2 gap-x-2.5 gap-y-1.5 rounded-2xl border border-white/8 bg-white/[0.04] px-3 py-2 text-left text-[11px] text-amber-50/90 sm:mt-4 sm:gap-x-3 sm:gap-y-2 sm:px-3.5 sm:py-2.5 sm:text-xs"
+              >
+                <div class="flex items-center gap-2">
+                  <kbd class="kbd-badge shrink-0">Mouse</kbd>
+                  <span>Aim Camera</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="flex shrink-0 items-center gap-1">
+                    <kbd class="kbd-badge">W</kbd>
+                    <kbd class="kbd-badge">S</kbd>
+                  </span>
+                  <span>Roll / Reverse</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="flex shrink-0 items-center gap-1">
+                    <kbd class="kbd-badge">A</kbd>
+                    <kbd class="kbd-badge">D</kbd>
+                  </span>
+                  <span>Carve &amp; Steer</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="flex shrink-0 items-center gap-1">
+                    <kbd class="kbd-badge">Space</kbd>
+                    <kbd class="kbd-badge">Q</kbd>
+                    <kbd class="kbd-badge">E</kbd>
+                  </span>
+                  <span>Hop &amp; Tricks</span>
+                </div>
+              </div>
+
+              <p id="title-shortcuts-hint" class="mt-2.5 text-[11px] text-amber-100/65">
+                Press <kbd class="kbd-badge kbd-sm">T</kbd> physics tuning •
+                <kbd class="kbd-badge kbd-sm">R</kbd> restart •
+                <kbd class="kbd-badge kbd-sm">M</kbd> mute
+              </p>
             </div>
-            <div class="flex items-center gap-2">
-              <span class="flex shrink-0 items-center gap-1">
-                <kbd class="kbd-badge">W</kbd>
-                <kbd class="kbd-badge">S</kbd>
-              </span>
-              <span>Roll Forward / Reverse</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="flex shrink-0 items-center gap-1">
-                <kbd class="kbd-badge">A</kbd>
-                <kbd class="kbd-badge">D</kbd>
-              </span>
-              <span>Carve &amp; Steer</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="flex shrink-0 items-center gap-1">
-                <kbd class="kbd-badge">Space</kbd>
-                <kbd class="kbd-badge">Q</kbd>
-                <kbd class="kbd-badge">E</kbd>
-              </span>
-              <span>Hop &amp; Mid-Air Tricks</span>
+
+            <!-- Right Progress & Missions Column -->
+            <div
+              class="flex flex-col gap-3 rounded-2xl border border-white/10 bg-slate-900/55 p-4 text-left md:col-span-5"
+            >
+              <div id="title-rank-badge"></div>
+              <div id="title-missions"></div>
             </div>
           </div>
-
-          <button
-            id="play-btn"
-            class="mt-4 inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-8 py-3 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:mt-5 sm:w-auto sm:min-w-56 sm:py-3.5"
-          >
-            Click to Roll
-          </button>
-
-          <!-- Meta Actions: Wardrobe & Leaderboard -->
-          <div class="mt-3 flex items-center justify-center gap-2.5">
-            <button
-              id="title-wardrobe-btn"
-              type="button"
-              class="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-300/35 bg-white/8 px-3.5 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-300/65 hover:bg-amber-400/18 hover:text-amber-200 sm:flex-none sm:px-4 sm:text-sm"
-            >
-              <span>🎨</span>
-              <span>Wardrobe</span>
-            </button>
-            <button
-              id="title-leaderboard-btn"
-              type="button"
-              class="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-300/35 bg-white/8 px-3.5 py-2 text-xs font-bold text-sky-100 transition hover:border-sky-300/65 hover:bg-sky-400/18 hover:text-sky-200 sm:flex-none sm:px-4 sm:text-sm"
-            >
-              <span>🏆</span>
-              <span>Leaderboard</span>
-            </button>
-          </div>
-
-          <p id="title-shortcuts-hint" class="mt-3 text-[11px] text-amber-100/70 sm:mt-3.5 sm:text-xs">
-            Press <kbd class="kbd-badge kbd-sm">T</kbd> anytime for live physics tuning •
-            <kbd class="kbd-badge kbd-sm">R</kbd> restart •
-            <kbd class="kbd-badge kbd-sm">M</kbd> mute
-          </p>
         </div>
       </div>
 
@@ -366,228 +381,222 @@
       <!-- Game Over Overlay -->
       <div
         id="gameover-overlay"
-        class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/55 p-3 backdrop-blur-sm sm:p-4"
+        class="fixed inset-0 z-30 flex hidden items-center justify-center bg-slate-950/58 p-3 backdrop-blur-sm sm:p-5"
       >
         <div
-          class="title-card max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-300/45 bg-slate-950/88 p-5 text-center shadow-[0_24px_70px_rgba(15,23,42,0.65)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:p-6"
+          class="title-card flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-amber-300/45 bg-slate-950/88 shadow-[0_28px_80px_rgba(15,23,42,0.72)] ring-1 ring-amber-400/25 backdrop-blur-xl sm:max-h-[90dvh]"
         >
-          <div class="mb-2 flex flex-wrap items-center justify-center gap-2">
-            <div
-              id="gameover-badge"
-              class="inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3.5 py-1 text-[11px] font-extrabold tracking-[0.18em] text-rose-200 uppercase sm:text-xs"
+          <!-- Clean Header Bar -->
+          <div
+            class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-white/[0.03] px-4 py-2.5 sm:px-7 sm:py-3.5"
+          >
+            <h1
+              id="gameover-title"
+              class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-2xl font-black tracking-tight text-transparent sm:text-3xl"
             >
-              FELL FROM THE SKY
+              Game Over!
+            </h1>
+            <div class="flex flex-wrap items-center gap-2">
+              <div
+                id="gameover-badge"
+                class="inline-flex items-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3 py-1 text-[11px] font-extrabold tracking-[0.14em] text-rose-200 uppercase"
+              >
+                FELL FROM THE SKY
+              </div>
+              <div
+                id="go-mode-tag"
+                class="inline-flex items-center rounded-full border border-sky-300/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200"
+              >
+                Classic Skyway
+              </div>
             </div>
+          </div>
+
+          <!-- Two-Column Scrollable Body (Zero-scroll on desktop, smooth scroll on mobile) -->
+          <div class="custom-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3.5 sm:px-7 sm:py-5">
+            <!-- Rank-Up Celebration Banner (hidden unless rankedUp) -->
             <div
-              id="go-mode-tag"
-              class="inline-flex items-center rounded-full border border-sky-300/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200"
+              id="go-rankup-banner"
+              class="rankup-banner mb-3.5 hidden rounded-2xl border border-yellow-200/80 bg-gradient-to-r from-amber-500/30 via-yellow-400/25 to-orange-500/30 px-4 py-2 text-center shadow-[0_8px_26px_rgba(250,204,21,0.38)]"
             >
-              Classic Skyway
+              <div class="text-xs font-black tracking-wider text-yellow-100 uppercase">
+                🎖️ Mouse Rank Up!
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-12 md:gap-5">
+              <!-- Left Column: Hero Scores & Compact Stats -->
+              <div class="flex flex-col gap-3 md:col-span-7">
+                <!-- Hero Score & Best Score -->
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div
+                    class="rounded-2xl border border-amber-300/35 bg-gradient-to-br from-amber-500/18 to-amber-950/45 px-4 py-3 text-left"
+                  >
+                    <div class="text-[10px] font-bold tracking-wider text-amber-200/80 uppercase">
+                      Final Score
+                    </div>
+                    <div
+                      id="go-score"
+                      class="mt-0.5 font-mono text-2xl font-black text-amber-300 tabular-nums sm:text-3xl"
+                    >
+                      0
+                    </div>
+                  </div>
+                  <div
+                    class="rounded-2xl border border-amber-300/25 bg-slate-900/65 px-4 py-3 text-left"
+                  >
+                    <div class="text-[10px] font-bold tracking-wider text-amber-200/75 uppercase">
+                      Best Score
+                    </div>
+                    <div
+                      id="go-best"
+                      class="mt-0.5 font-mono text-2xl font-black text-amber-100 tabular-nums sm:text-3xl"
+                    >
+                      0
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Highlight Strip: Distance • Zone & Sky • Run Time -->
+                <div
+                  class="grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-left sm:grid-cols-12"
+                >
+                  <div class="sm:col-span-3">
+                    <div class="text-[10px] font-semibold tracking-wider text-amber-100/60 uppercase">
+                      Distance
+                    </div>
+                    <div id="go-distance" class="mt-0.5 font-mono text-sm font-black text-white tabular-nums">
+                      0m
+                    </div>
+                  </div>
+                  <div class="border-l border-white/8 pl-2.5 sm:order-3 sm:col-span-3 sm:pl-2.5">
+                    <div class="text-[10px] font-semibold tracking-wider text-amber-100/60 uppercase">
+                      Time
+                    </div>
+                    <div id="go-time" class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums">
+                      00:00.0
+                    </div>
+                  </div>
+                  <div
+                    class="col-span-2 border-t border-white/8 pt-2 sm:order-2 sm:col-span-6 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-2.5"
+                  >
+                    <div class="text-[10px] font-semibold tracking-wider text-amber-100/60 uppercase">
+                      Zone &amp; Sky
+                    </div>
+                    <div id="go-zone" class="mt-0.5 text-xs font-bold leading-snug text-sky-200">
+                      Start Plaza
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Compact 4-Column Stat Grid -->
+                <div
+                  class="grid grid-cols-2 gap-2 rounded-2xl border border-white/8 bg-white/[0.03] p-2.5 text-left sm:grid-cols-4"
+                >
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Steps</div>
+                    <div id="go-steps" class="mt-0.5 font-mono text-sm font-bold text-emerald-200 tabular-nums">
+                      0
+                    </div>
+                  </div>
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Wedges</div>
+                    <div id="go-wedges" class="mt-0.5 font-mono text-sm font-bold text-amber-300 tabular-nums">
+                      0
+                    </div>
+                  </div>
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Tricks</div>
+                    <div id="go-tricks" class="mt-0.5 font-mono text-sm font-bold text-cyan-200 tabular-nums">
+                      0
+                    </div>
+                  </div>
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Strikes</div>
+                    <div id="go-strikes" class="mt-0.5 font-mono text-sm font-bold text-yellow-300 tabular-nums">
+                      0
+                    </div>
+                  </div>
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Close Calls</div>
+                    <div id="go-closecalls" class="mt-0.5 font-mono text-sm font-bold text-cyan-200 tabular-nums">
+                      0
+                    </div>
+                  </div>
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2 sm:col-span-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Hoops • Saves</div>
+                    <div id="go-hoops-saves" class="mt-0.5 font-mono text-sm font-bold text-sky-200 tabular-nums">
+                      🎪 0 • ☂️ 0
+                    </div>
+                  </div>
+                  <div class="rounded-xl bg-slate-900/60 px-2.5 py-2">
+                    <div class="text-[10px] font-semibold text-amber-100/60 uppercase">Tumbles</div>
+                    <div id="go-tumbles" class="mt-0.5 font-mono text-sm font-bold text-rose-200 tabular-nums">
+                      0
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Column: Rank, Unlocks & Active Missions -->
+              <div
+                class="flex flex-col gap-3 rounded-2xl border border-white/10 bg-slate-900/55 p-3.5 text-left md:col-span-5"
+              >
+                <div id="go-rank-badge"></div>
+
+                <!-- Newly Unlocked Cosmetics Golden Callout (hidden if empty) -->
+                <div
+                  id="go-unlocks"
+                  class="hidden rounded-xl border border-yellow-300/60 bg-gradient-to-r from-amber-500/20 via-yellow-400/15 to-amber-500/20 px-3 py-2 shadow-[0_6px_18px_rgba(250,204,21,0.2)]"
+                >
+                  <div class="text-[10px] font-black tracking-wider text-yellow-200 uppercase">
+                    ✨ Newly Unlocked in Wardrobe!
+                  </div>
+                  <div id="go-unlocks-list" class="mt-1.5 flex flex-wrap gap-1"></div>
+                </div>
+
+                <!-- 3 Active Missions Progress Summary -->
+                <div id="go-missions"></div>
+              </div>
             </div>
           </div>
 
-          <h1
-            id="gameover-title"
-            class="bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-3xl font-black tracking-tight text-transparent sm:text-4xl"
-          >
-            Game Over!
-          </h1>
-
-          <!-- Rank-Up Celebration Banner (hidden unless rankedUp) -->
+          <!-- Pinned Bottom Action Bar (Always visible without scrolling!) -->
           <div
-            id="go-rankup-banner"
-            class="rankup-banner mt-2.5 hidden rounded-2xl border border-yellow-200/80 bg-gradient-to-r from-amber-500/30 via-yellow-400/25 to-orange-500/30 px-3.5 py-2 text-center shadow-[0_8px_26px_rgba(250,204,21,0.38)]"
+            class="safe-bottom flex shrink-0 flex-wrap items-center gap-2 border-t border-white/10 bg-slate-950/78 px-4 pt-2.5 sm:px-7 sm:pt-3"
           >
-            <div class="text-xs font-black tracking-wider text-yellow-100 uppercase">
-              🎖️ Mouse Rank Up!
-            </div>
-          </div>
-
-          <!-- Compact Mouse Rank Badge -->
-          <div id="go-rank-badge" class="mt-2.5"></div>
-
-          <!-- Newly Unlocked Cosmetics Golden Callout (hidden if empty) -->
-          <div
-            id="go-unlocks"
-            class="mt-3 hidden rounded-2xl border border-yellow-300/65 bg-gradient-to-r from-amber-500/22 via-yellow-400/18 to-amber-500/22 px-3.5 py-2.5 text-left shadow-[0_8px_24px_rgba(250,204,21,0.25)]"
-          >
-            <div class="text-[11px] font-black tracking-wider text-yellow-200 uppercase">
-              ✨ Newly Unlocked in Wardrobe!
-            </div>
-            <div id="go-unlocks-list" class="mt-1.5 flex flex-wrap gap-1.5"></div>
-          </div>
-
-          <div
-            class="mt-3.5 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left sm:mt-4 sm:gap-2 sm:p-3.5"
-          >
-            <div class="rounded-xl border border-amber-300/25 bg-amber-950/40 px-3 py-2">
-              <div class="text-[10px] font-bold tracking-wider text-amber-200/75 uppercase">
-                Score
-              </div>
-              <div
-                id="go-score"
-                class="mt-0.5 font-mono text-lg font-black text-amber-300 tabular-nums sm:text-xl"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-amber-300/25 bg-amber-950/40 px-3 py-2">
-              <div class="text-[10px] font-bold tracking-wider text-amber-200/75 uppercase">
-                Best Score
-              </div>
-              <div
-                id="go-best"
-                class="mt-0.5 font-mono text-lg font-black text-amber-200 tabular-nums sm:text-xl"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Distance
-              </div>
-              <div
-                id="go-distance"
-                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums"
-              >
-                0m
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Zone &amp; Sky
-              </div>
-              <div id="go-zone" class="mt-0.5 truncate text-xs font-bold text-sky-200">
-                Start Plaza
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Steps Cleared
-              </div>
-              <div
-                id="go-steps"
-                class="mt-0.5 font-mono text-sm font-bold text-emerald-200 tabular-nums"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Cheese Wedges
-              </div>
-              <div
-                id="go-wedges"
-                class="mt-0.5 font-mono text-sm font-bold text-amber-300 tabular-nums"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Strikes
-              </div>
-              <div
-                id="go-strikes"
-                class="mt-0.5 font-mono text-sm font-bold text-yellow-300 tabular-nums"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Close Calls
-              </div>
-              <div
-                id="go-closecalls"
-                class="mt-0.5 font-mono text-sm font-bold text-cyan-200 tabular-nums"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Tricks
-              </div>
-              <div
-                id="go-tricks"
-                class="mt-0.5 font-mono text-sm font-bold text-cyan-200 tabular-nums"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Hoops • Saves
-              </div>
-              <div
-                id="go-hoops-saves"
-                class="mt-0.5 font-mono text-sm font-bold text-sky-200 tabular-nums"
-              >
-                🎪 0 • ☂️ 0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Tumbles
-              </div>
-              <div
-                id="go-tumbles"
-                class="mt-0.5 font-mono text-sm font-bold text-rose-200 tabular-nums"
-              >
-                0
-              </div>
-            </div>
-            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
-              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
-                Run Time
-              </div>
-              <div
-                id="go-time"
-                class="mt-0.5 font-mono text-sm font-bold text-white tabular-nums"
-              >
-                00:00.0
-              </div>
-            </div>
-          </div>
-
-          <!-- 3 Active Missions Progress Summary -->
-          <div id="go-missions" class="mt-3 text-left"></div>
-
-          <div class="mt-4 flex flex-col gap-2 sm:flex-row">
             <button
               id="play-again-btn"
               type="button"
-              class="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-6 py-2.5 text-base font-extrabold tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0"
+              class="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 px-5 py-2.5 text-sm font-black tracking-wide text-slate-950 shadow-[0_10px_28px_rgba(245,158,11,0.45)] transition duration-150 hover:-translate-y-0.5 hover:from-amber-200 hover:via-amber-300 hover:to-amber-400 active:translate-y-0 sm:min-h-[46px] sm:flex-none sm:min-w-48 sm:px-6 sm:text-base"
             >
               Roll Again
             </button>
             <button
               id="share-score-btn"
               type="button"
-              class="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-emerald-300/45 bg-emerald-500/20 px-4 py-2.5 text-sm font-extrabold text-emerald-100 transition hover:border-emerald-300/75 hover:bg-emerald-500/30 sm:min-w-36"
+              class="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-emerald-300/45 bg-emerald-500/20 px-3.5 py-2.5 text-xs font-extrabold text-emerald-100 transition hover:border-emerald-300/75 hover:bg-emerald-500/30 sm:min-h-[46px] sm:px-4 sm:text-sm"
             >
-              📋 Share Score
+              📋 Share
             </button>
-          </div>
-
-          <div class="mt-2.5 flex items-center justify-center gap-2">
-            <button
-              id="go-wardrobe-btn"
-              type="button"
-              class="inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-300/30 bg-white/6 px-3 py-1.5 text-xs font-bold text-amber-100 transition hover:border-amber-300/60 hover:bg-amber-400/15"
-            >
-              <span>🎨</span>
-              <span>Wardrobe</span>
-            </button>
-            <button
-              id="go-leaderboard-btn"
-              type="button"
-              class="inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-300/30 bg-white/6 px-3 py-1.5 text-xs font-bold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-400/15"
-            >
-              <span>🏆</span>
-              <span>Leaderboard</span>
-            </button>
+            <div class="ml-auto flex w-full items-center gap-2 sm:w-auto">
+              <button
+                id="go-wardrobe-btn"
+                type="button"
+                class="inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-amber-300/30 bg-white/6 px-3 py-1.5 text-xs font-bold text-amber-100 transition hover:border-amber-300/60 hover:bg-amber-400/15 sm:min-h-[42px] sm:flex-none sm:px-3.5"
+              >
+                <span>🎨</span>
+                <span>Wardrobe</span>
+              </button>
+              <button
+                id="go-leaderboard-btn"
+                type="button"
+                class="inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-sky-300/30 bg-white/6 px-3 py-1.5 text-xs font-bold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-400/15 sm:min-h-[42px] sm:flex-none sm:px-3.5"
+              >
+                <span>🏆</span>
+                <span>Board</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -625,7 +634,7 @@
             </button>
           </div>
 
-          <div id="wardrobe-scroll" class="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          <div id="wardrobe-scroll" class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-5">
             <section>
               <h3 class="mb-2 text-xs font-extrabold tracking-wider text-amber-300/90 uppercase">
                 🧀 Cheese Wheel Skin

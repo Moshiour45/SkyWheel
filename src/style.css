@@ -30,13 +30,47 @@ body,
 /* Allow vertical scrolling inside modal cards and live tuning drawer */
 #tuning-controls,
 #title-overlay .title-card,
+#title-overlay .custom-scroll,
 #gameover-overlay .title-card,
+#gameover-overlay .custom-scroll,
 #wardrobe-overlay .modal-card,
 #wardrobe-scroll,
 #leaderboard-overlay .modal-card,
 #lb-list {
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(251, 191, 36, 0.32) transparent;
+}
+
+#tuning-controls::-webkit-scrollbar,
+.custom-scroll::-webkit-scrollbar,
+#wardrobe-scroll::-webkit-scrollbar,
+#lb-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+#tuning-controls::-webkit-scrollbar-track,
+.custom-scroll::-webkit-scrollbar-track,
+#wardrobe-scroll::-webkit-scrollbar-track,
+#lb-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#tuning-controls::-webkit-scrollbar-thumb,
+.custom-scroll::-webkit-scrollbar-thumb,
+#wardrobe-scroll::-webkit-scrollbar-thumb,
+#lb-list::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: rgba(251, 191, 36, 0.28);
+}
+
+#tuning-controls::-webkit-scrollbar-thumb:hover,
+.custom-scroll::-webkit-scrollbar-thumb:hover,
+#wardrobe-scroll::-webkit-scrollbar-thumb:hover,
+#lb-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(251, 191, 36, 0.5);
 }
 
 /* Safe-area inset helpers for notched / curved mobile viewports */
