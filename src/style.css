@@ -30,7 +30,11 @@ body,
 /* Allow vertical scrolling inside modal cards and live tuning drawer */
 #tuning-controls,
 #title-overlay .title-card,
-#gameover-overlay .title-card {
+#gameover-overlay .title-card,
+#wardrobe-overlay .modal-card,
+#wardrobe-scroll,
+#leaderboard-overlay .modal-card,
+#lb-list {
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
@@ -289,4 +293,67 @@ input[type="range"]::-moz-range-track {
 
 .streak-pill {
   animation: streak-pulse 1.5s ease-in-out infinite;
+}
+
+/* Golden Fever (3.0x) overdrive glow & pulse on streak pill */
+@keyframes fever-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 12px rgba(250, 204, 21, 0.6),
+      0 0 24px rgba(245, 158, 11, 0.4);
+  }
+  50% {
+    transform: scale(1.1);
+    box-shadow:
+      0 0 20px rgba(254, 240, 138, 0.9),
+      0 0 36px rgba(245, 158, 11, 0.7);
+  }
+}
+
+.streak-pill.fever-active {
+  border-color: rgba(254, 240, 138, 0.95);
+  background: linear-gradient(135deg, #facc15 0%, #f59e0b 55%, #ea580c 100%);
+  color: #1c1917;
+  animation: fever-pulse 0.72s ease-in-out infinite;
+}
+
+/* Mode selector active state */
+.mode-pill-btn {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.mode-pill-btn.mode-active {
+  border-color: rgba(253, 224, 71, 0.75);
+  background: linear-gradient(180deg, rgba(250, 204, 21, 0.26) 0%, rgba(217, 119, 6, 0.24) 100%);
+  color: #fef08a;
+  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.28);
+}
+
+/* Wardrobe cosmetic swatch cards */
+.cosmetic-swatch {
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.cosmetic-swatch:not(:disabled):hover {
+  transform: translateY(-2px);
+}
+
+.cosmetic-swatch.equipped {
+  border-color: rgba(253, 224, 71, 0.85);
+  background: rgba(250, 204, 21, 0.16);
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.35), 0 8px 20px rgba(245, 158, 11, 0.24);
+}
+
+.cosmetic-swatch.locked {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+/* Editable nickname input inside leaderboard */
+#lb-nickname-input {
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
 }

@@ -2,6 +2,87 @@ import type * as THREE from 'three';
 
 export type GamePhase = 'title' | 'playing' | 'stumbling' | 'gameover';
 
+export type GameMode = 'classic' | 'daily';
+
+export type SkyBiomeId = 'morning' | 'sunset' | 'twilight' | 'aurora';
+
+export interface SkyBiomeInfo {
+  id: SkyBiomeId;
+  name: string;
+  minDistance: number;
+}
+
+export type CheeseSkinId = 'swiss' | 'cheddar' | 'blue' | 'gouda' | 'birthday';
+
+export type HatId = 'none' | 'goggles' | 'chef' | 'crown';
+
+export type ScarfId = 'classicRed' | 'royalBlue' | 'emeraldGold' | 'sunsetStripe' | 'aurora';
+
+export interface CosmeticLoadout {
+  cheese: CheeseSkinId;
+  hat: HatId;
+  scarf: ScarfId;
+}
+
+export interface CosmeticItemSpec<T extends string = string> {
+  id: T;
+  category: 'cheese' | 'hat' | 'scarf';
+  name: string;
+  previewColor: string;
+  accentColor: string;
+  unlockLabel: string;
+  unlockRule: {
+    type: 'free' | 'totalWedges' | 'bestDistance' | 'bestScore' | 'totalStrikes';
+    target: number;
+  };
+}
+
+export interface PlayerProfile {
+  totalWedges: number;
+  bestScore: number;
+  bestDistance: number;
+  dailyBestScore: number;
+  dailyBestDate: string;
+  totalStrikes: number;
+  totalRuns: number;
+  unlockedCheese: CheeseSkinId[];
+  unlockedHats: HatId[];
+  unlockedScarves: ScarfId[];
+  loadout: CosmeticLoadout;
+  nickname: string;
+  musicEnabled: boolean;
+}
+
+export interface GhostFrame {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  spin: number;
+  tilt: number;
+}
+
+export interface GhostRun {
+  mode: GameMode;
+  seedKey: string;
+  score: number;
+  distanceMeters: number;
+  frames: GhostFrame[];
+}
+
+export type LeaderboardScope = 'daily' | 'allTime';
+
+export interface LeaderboardEntry {
+  id: string;
+  tag: string;
+  score: number;
+  distanceMeters: number;
+  mode: GameMode;
+  dateKey?: string;
+  isPlayer?: boolean;
+}
+
 export type MouseAnimState =
   | 'idle'
   | 'runForward'
@@ -130,6 +211,8 @@ export interface WheelPhysicsState {
   recoveryProgress: number; // 0..1 during stumble/get-up
   isWipedOut: boolean;      // true when stumbling or fellFromSky
   wipeoutReason: 'tipped' | 'fell' | null;
+  butterSlickTimer: number;
+  justClosedCallTilt: boolean;
 }
 
 export interface GameTextures {
@@ -162,7 +245,11 @@ export type ScoreEventKind =
   | 'wedge'
   | 'pin'
   | 'gapHop'
-  | 'tumble';
+  | 'tumble'
+  | 'closeCall'
+  | 'strike'
+  | 'boost'
+  | 'bounce';
 
 export type ScorePopupVariant = 'positive' | 'bonus' | 'penalty';
 
@@ -178,6 +265,10 @@ export interface EndlessCourseUpdateResult {
   newMilestones: { segmentIndex: number; name: string; worldPos: Vec3 }[];
   newWedges: { id: number; worldPos: Vec3 }[];
   newPins: { id: number; worldPos: Vec3 }[];
+  newStrikes: { id: number; worldPos: Vec3 }[];
+  boostPadHits: { id: number; worldPos: Vec3; dirYaw: number }[];
+  bouncePadHits: { id: number; worldPos: Vec3; impulse: number }[];
+  nearEdgeDanger: boolean;
   tierInfo: DifficultyTierInfo;
   fallY: number;
   safeRecoveryPos: Vec3;
@@ -196,7 +287,7 @@ export interface EndlessCourseController {
     playerPos: Vec3,
     playerGrounded: boolean,
   ) => EndlessCourseUpdateResult;
-  reset: () => void;
+  reset: (seed?: number) => void;
   teleportToSegment: (segmentIndex: number) => {
     segmentIndex: number;
     name: string;
@@ -228,6 +319,11 @@ export interface HudSnapshot {
   chargeRatio: number;
   grounded: boolean;
   jumpGaugeScreenPos: { x: number; y: number; visible: boolean };
+  mode: GameMode;
+  biomeName: string;
+  biomeId: SkyBiomeId;
+  dailyLabel: string;
+  feverActive: boolean;
 }
 
 export interface GameOverStats {
@@ -243,4 +339,10 @@ export interface GameOverStats {
   peakMultiplier: number;
   zoneName: string;
   tier: number;
+  mode: GameMode;
+  dailyLabel: string;
+  strikes: number;
+  closeCalls: number;
+  newlyUnlocked: string[];
+  biomeName: string;
 }

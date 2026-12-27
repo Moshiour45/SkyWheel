@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { GameTextures } from './types';
+import type { CheeseSkinId, GameTextures } from './types';
 
 function createRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -1184,6 +1184,752 @@ function generateToyYellowMap(): THREE.CanvasTexture {
   return toTexture(canvas, true);
 }
 
+export interface CheeseSkinTextures {
+  sideMap: THREE.CanvasTexture;
+  sideBump: THREE.CanvasTexture;
+  rimMap: THREE.CanvasTexture;
+}
+
+const cheeseSkinCache = new Map<CheeseSkinId, CheeseSkinTextures>();
+
+function generateCheddarSideTextures(): {
+  sideMap: THREE.CanvasTexture;
+  sideBump: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const cx = S * 0.5;
+  const cy = S * 0.5;
+  const maxR = S * 0.5;
+
+  const albedo = makeCanvas(S, S);
+  const bump = makeCanvas(S, S);
+  const aImg = albedo.ctx.createImageData(S, S);
+  const bImg = bump.ctx.createImageData(S, S);
+  const aData = aImg.data;
+  const bData = bImg.data;
+
+  for (let y = 0; y < S; y++) {
+    const ny = (y - cy) / maxR;
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x - cx) / maxR;
+      const u = x / S;
+      const distR = Math.sqrt(nx * nx + ny * ny);
+
+      const marble = tileFbm2D(u, v, 6, 6, 4109);
+      const swirl = tileFbm2D(u + marble * 0.14, v - marble * 0.12, 10, 10, 4217);
+      const flake = tileNoise2D(u, v, 36, 36, 4391);
+      const crystal = tileNoise2D(u, v, 64, 64, 4513);
+
+      const rindT = smoothstep(Math.max(0, Math.min(1, (distR - 0.72) / 0.28)));
+      // Creamy pale-gold marbling patches inside rich sharp orange cheddar
+      const creamPatch = smoothstep(Math.max(0, Math.min(1, (swirl - 0.56) / 0.28)));
+      const crystalSpeck = crystal > 0.91 ? (crystal - 0.91) / 0.09 : 0;
+
+      let r = 244 - rindT * 46 + (marble - 0.5) * 20 + creamPatch * 16 + crystalSpeck * 24;
+      let g = 132 - rindT * 52 + (marble - 0.5) * 24 + creamPatch * 56 + crystalSpeck * 44;
+      let b = 20 - rindT * 12 + (marble - 0.5) * 14 + creamPatch * 48 + crystalSpeck * 52;
+
+      // Subtle flaky micro-texture
+      const micro = (flake - 0.5) * 12;
+      r += micro;
+      g += micro * 0.75;
+      b += micro * 0.35;
+
+      let bumpVal = 206 - rindT * 26 + (swirl - 0.5) * 24 + (flake - 0.5) * 18 + crystalSpeck * 28;
+      // Subtle aged-cheddar fissures
+      const crack = Math.abs(tileFbm2D(u, v, 14, 14, 4637) - 0.5);
+      if (crack < 0.025 && distR < 0.85) {
+        const cAmt = 1 - crack / 0.025;
+        r -= cAmt * 26;
+        g -= cAmt * 22;
+        b -= cAmt * 8;
+        bumpVal -= cAmt * 42;
+      }
+
+      const idx = (y * S + x) * 4;
+      aData[idx] = clampByte(r);
+      aData[idx + 1] = clampByte(g);
+      aData[idx + 2] = clampByte(b);
+      aData[idx + 3] = 255;
+
+      const bByte = clampByte(bumpVal);
+      bData[idx] = bByte;
+      bData[idx + 1] = bByte;
+      bData[idx + 2] = bByte;
+      bData[idx + 3] = 255;
+    }
+  }
+
+  albedo.ctx.putImageData(aImg, 0, 0);
+  bump.ctx.putImageData(bImg, 0, 0);
+
+  return {
+    sideMap: toTexture(albedo.canvas, true),
+    sideBump: toTexture(bump.canvas, false),
+  };
+}
+
+function generateBlueSideTextures(): {
+  sideMap: THREE.CanvasTexture;
+  sideBump: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const cx = S * 0.5;
+  const cy = S * 0.5;
+  const maxR = S * 0.5;
+
+  const albedo = makeCanvas(S, S);
+  const bump = makeCanvas(S, S);
+  const aImg = albedo.ctx.createImageData(S, S);
+  const bImg = bump.ctx.createImageData(S, S);
+  const aData = aImg.data;
+  const bData = bImg.data;
+
+  for (let y = 0; y < S; y++) {
+    const ny = (y - cy) / maxR;
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x - cx) / maxR;
+      const u = x / S;
+      const distR = Math.sqrt(nx * nx + ny * ny);
+
+      const warpX = tileFbm2D(u, v, 4, 4, 5113) - 0.5;
+      const warpY = tileFbm2D(u, v, 4, 4, 5237) - 0.5;
+      const wu = u + warpX * 0.24;
+      const wv = v + warpY * 0.24;
+
+      // Branching organic teal/indigo marbling veins
+      const ridgeA = 1 - Math.abs(tileFbm2D(wu, wv, 5, 5, 5419) * 2 - 1);
+      const ridgeB = 1 - Math.abs(tileFbm2D(wu + 0.31, wv - 0.19, 9, 9, 5581) * 2 - 1);
+      const veinCore = Math.max(Math.pow(ridgeA, 6.2), Math.pow(ridgeB, 7.2) * 0.85);
+      const veinHalo = Math.max(Math.pow(ridgeA, 2.8) * 0.65, Math.pow(ridgeB, 3.4) * 0.45);
+      const pocketNoise = tileNoise2D(wu, wv, 18, 18, 5711);
+      const pocketMask = Math.max(0, (veinCore * pocketNoise - 0.26) / 0.74);
+
+      const mottle = tileFbm2D(u, v, 8, 8, 5801);
+      const micro = tileNoise2D(u, v, 36, 36, 5923);
+      const rindT = smoothstep(Math.max(0, Math.min(1, (distR - 0.78) / 0.22)));
+      const innerMask = 1 - smoothstep(Math.max(0, Math.min(1, (distR - 0.80) / 0.16)));
+
+      // Creamy ivory-white paste with subtle golden-slate outer edge
+      let r = 247 - rindT * 52 + (mottle - 0.5) * 14 + (micro - 0.5) * 6;
+      let g = 241 - rindT * 46 + (mottle - 0.5) * 12 + (micro - 0.5) * 5;
+      let b = 223 - rindT * 24 + (mottle - 0.5) * 10 + (micro - 0.5) * 5;
+
+      // Soft sage-teal halo around veins
+      const haloMix = Math.min(0.65, veinHalo * innerMask * 0.75);
+      r = r * (1 - haloMix) + 148 * haloMix;
+      g = g * (1 - haloMix) + 186 * haloMix;
+      b = b * (1 - haloMix) + 182 * haloMix;
+
+      // Artistic teal-indigo veining
+      const veinMix = Math.min(0.95, veinCore * innerMask * 1.15);
+      const indigoShift = tileNoise2D(u, v, 7, 7, 5997);
+      const vr = 32 + indigoShift * 26;
+      const vg = 96 - indigoShift * 28;
+      const vb = 114 + indigoShift * 36;
+      r = r * (1 - veinMix) + vr * veinMix;
+      g = g * (1 - veinMix) + vg * veinMix;
+      b = b * (1 - veinMix) + vb * veinMix;
+
+      // Deep porous pockets at vein intersections
+      if (pocketMask > 0) {
+        const pm = Math.min(1, pocketMask * 1.4) * innerMask;
+        r = r * (1 - pm) + 22 * pm;
+        g = g * (1 - pm) + 52 * pm;
+        b = b * (1 - pm) + 74 * pm;
+      }
+
+      const bumpVal =
+        214 - rindT * 24 + (mottle - 0.5) * 14 - veinMix * 52 - pocketMask * innerMask * 90 + (micro - 0.5) * 8;
+
+      const idx = (y * S + x) * 4;
+      aData[idx] = clampByte(r);
+      aData[idx + 1] = clampByte(g);
+      aData[idx + 2] = clampByte(b);
+      aData[idx + 3] = 255;
+
+      const bByte = clampByte(bumpVal);
+      bData[idx] = bByte;
+      bData[idx + 1] = bByte;
+      bData[idx + 2] = bByte;
+      bData[idx + 3] = 255;
+    }
+  }
+
+  albedo.ctx.putImageData(aImg, 0, 0);
+  bump.ctx.putImageData(bImg, 0, 0);
+
+  return {
+    sideMap: toTexture(albedo.canvas, true),
+    sideBump: toTexture(bump.canvas, false),
+  };
+}
+
+function generateGoudaSideTextures(): {
+  sideMap: THREE.CanvasTexture;
+  sideBump: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const cx = S * 0.5;
+  const cy = S * 0.5;
+  const maxR = S * 0.5;
+
+  const albedo = makeCanvas(S, S);
+  const bump = makeCanvas(S, S);
+  const aImg = albedo.ctx.createImageData(S, S);
+  const bImg = bump.ctx.createImageData(S, S);
+  const aData = aImg.data;
+  const bData = bImg.data;
+
+  // Delicate small Gouda eyes
+  const pinholes = [
+    { x: -0.26, y: -0.18, r: 0.042 },
+    { x: 0.31, y: -0.22, r: 0.036 },
+    { x: 0.08, y: 0.28, r: 0.045 },
+    { x: -0.34, y: 0.24, r: 0.032 },
+    { x: 0.38, y: 0.14, r: 0.034 },
+    { x: -0.05, y: -0.38, r: 0.030 },
+    { x: 0.14, y: -0.04, r: 0.028 },
+  ];
+
+  for (let y = 0; y < S; y++) {
+    const ny = (y - cy) / maxR;
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x - cx) / maxR;
+      const u = x / S;
+      const distR = Math.sqrt(nx * nx + ny * ny);
+
+      const mottle = tileFbm2D(u, v, 7, 7, 6131);
+      const micro = tileNoise2D(u, v, 32, 32, 6277);
+      const crystal = tileNoise2D(u, v, 56, 56, 6421);
+      const caramelT = smoothstep(Math.max(0, Math.min(1, (distR - 0.58) / 0.30)));
+
+      // Warm caramelized amber-gold interior
+      let r = 246 - caramelT * 24 + (mottle - 0.5) * 16 + (micro - 0.5) * 6;
+      let g = 178 - caramelT * 40 + (mottle - 0.5) * 16 + (micro - 0.5) * 5;
+      let b = 46 - caramelT * 20 + (mottle - 0.5) * 10 + (micro - 0.5) * 4;
+
+      // Tiny aged Gouda butterscotch crystals
+      if (crystal > 0.935 && distR < 0.84) {
+        const c = (crystal - 0.935) / 0.065;
+        r += c * 28;
+        g += c * 38;
+        b += c * 42;
+      }
+
+      let bumpVal = 216 + (mottle - 0.5) * 10 + (micro - 0.5) * 5;
+
+      for (let i = 0; i < pinholes.length; i++) {
+        const h = pinholes[i];
+        const dx = (nx - h.x) / h.r;
+        const dy = (ny - h.y) / h.r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 1.0) {
+          const depth = Math.sqrt(1 - d2);
+          const blend = smoothstep(depth);
+          r = r * (1 - blend * 0.72) + 150 * (blend * 0.72);
+          g = g * (1 - blend * 0.75) + 84 * (blend * 0.75);
+          b = b * (1 - blend * 0.8) + 14 * (blend * 0.8);
+          bumpVal = Math.min(bumpVal, 216 - depth * 120);
+        }
+      }
+
+      // Glossy crimson-red wax outer lip hugging the edge of the wheel face
+      if (distR > 0.84) {
+        const waxMix = smoothstep(Math.max(0, Math.min(1, (distR - 0.84) / 0.06)));
+        const waxSheen = (mottle - 0.5) * 18;
+        r = r * (1 - waxMix) + (196 + waxSheen) * waxMix;
+        g = g * (1 - waxMix) + (24 + waxSheen * 0.3) * waxMix;
+        b = b * (1 - waxMix) + (34 + waxSheen * 0.3) * waxMix;
+        bumpVal = bumpVal * (1 - waxMix) + 232 * waxMix;
+      }
+
+      const idx = (y * S + x) * 4;
+      aData[idx] = clampByte(r);
+      aData[idx + 1] = clampByte(g);
+      aData[idx + 2] = clampByte(b);
+      aData[idx + 3] = 255;
+
+      const bByte = clampByte(bumpVal);
+      bData[idx] = bByte;
+      bData[idx + 1] = bByte;
+      bData[idx + 2] = bByte;
+      bData[idx + 3] = 255;
+    }
+  }
+
+  albedo.ctx.putImageData(aImg, 0, 0);
+  bump.ctx.putImageData(bImg, 0, 0);
+
+  return {
+    sideMap: toTexture(albedo.canvas, true),
+    sideBump: toTexture(bump.canvas, false),
+  };
+}
+
+function generateBirthdaySideTextures(): {
+  sideMap: THREE.CanvasTexture;
+  sideBump: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const cx = S * 0.5;
+  const cy = S * 0.5;
+  const maxR = S * 0.5;
+
+  const albedo = makeCanvas(S, S);
+  const bump = makeCanvas(S, S);
+  const aImg = albedo.ctx.createImageData(S, S);
+  const bImg = bump.ctx.createImageData(S, S);
+  const aData = aImg.data;
+  const bData = bImg.data;
+
+  for (let y = 0; y < S; y++) {
+    const ny = (y - cy) / maxR;
+    const v = y / S;
+    for (let x = 0; x < S; x++) {
+      const nx = (x - cx) / maxR;
+      const u = x / S;
+      const distR = Math.sqrt(nx * nx + ny * ny);
+      const angle = Math.atan2(ny, nx);
+
+      // Creamy swirled pastel vanilla buttercream cake face
+      const swirl = Math.sin(distR * 22 - angle * 3) * 0.5 + 0.5;
+      const cream = tileFbm2D(u, v, 8, 8, 7103);
+
+      let r = 255 - swirl * 4 + (cream - 0.5) * 8;
+      let g = 246 - swirl * 8 + (cream - 0.5) * 8;
+      let b = 220 - swirl * 12 + (cream - 0.5) * 10;
+      let bumpVal = 196 + swirl * 18 + (cream - 0.5) * 10;
+
+      // Scalloped pastel-pink frosting border around the cake perimeter
+      const scallopEdge = 0.81 + Math.sin(angle * 16) * 0.032;
+      if (distR > scallopEdge) {
+        const frostMix = smoothstep(Math.max(0, Math.min(1, (distR - scallopEdge) / 0.045)));
+        r = r * (1 - frostMix) + 252 * frostMix;
+        g = g * (1 - frostMix) + 152 * frostMix;
+        b = b * (1 - frostMix) + 194 * frostMix;
+        bumpVal = bumpVal * (1 - frostMix) + (226 + Math.sin(angle * 16) * 12) * frostMix;
+      }
+
+      const idx = (y * S + x) * 4;
+      aData[idx] = clampByte(r);
+      aData[idx + 1] = clampByte(g);
+      aData[idx + 2] = clampByte(b);
+      aData[idx + 3] = 255;
+
+      const bByte = clampByte(bumpVal);
+      bData[idx] = bByte;
+      bData[idx + 1] = bByte;
+      bData[idx + 2] = bByte;
+      bData[idx + 3] = 255;
+    }
+  }
+
+  albedo.ctx.putImageData(aImg, 0, 0);
+  bump.ctx.putImageData(bImg, 0, 0);
+
+  // Scatter colorful glossy rainbow sprinkles across the vanilla cake face
+  const sprinkleColors = [
+    '#ff5c8a', // bubblegum pink
+    '#3cc4ff', // sky cyan
+    '#ffd43b', // sunny yellow
+    '#52d97b', // mint green
+    '#b575ff', // pastel lavender
+    '#ff7b3b', // tangerine
+  ];
+  const rng = createRng(77019);
+  const aCtx = albedo.ctx;
+  const bCtx = bump.ctx;
+
+  for (let i = 0; i < 165; i++) {
+    const rNorm = Math.sqrt(rng()) * 0.78;
+    const theta = rng() * Math.PI * 2;
+    const sx = cx + Math.cos(theta) * rNorm * maxR;
+    const sy = cy + Math.sin(theta) * rNorm * maxR;
+    const len = 12 + rng() * 11;
+    const wid = 4.6 + rng() * 1.8;
+    const rot = rng() * Math.PI * 2;
+    const color = sprinkleColors[i % sprinkleColors.length];
+
+    // Albedo sprinkle with drop shadow + glossy highlight
+    aCtx.save();
+    aCtx.translate(sx, sy);
+    aCtx.rotate(rot);
+    aCtx.lineCap = 'round';
+
+    aCtx.strokeStyle = 'rgba(130, 92, 68, 0.25)';
+    aCtx.lineWidth = wid + 1.5;
+    aCtx.beginPath();
+    aCtx.moveTo(-len * 0.5 + 1.5, 2.0);
+    aCtx.lineTo(len * 0.5 + 1.5, 2.0);
+    aCtx.stroke();
+
+    aCtx.strokeStyle = color;
+    aCtx.lineWidth = wid;
+    aCtx.beginPath();
+    aCtx.moveTo(-len * 0.5, 0);
+    aCtx.lineTo(len * 0.5, 0);
+    aCtx.stroke();
+
+    aCtx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    aCtx.lineWidth = wid * 0.32;
+    aCtx.beginPath();
+    aCtx.moveTo(-len * 0.35, -wid * 0.22);
+    aCtx.lineTo(len * 0.35, -wid * 0.22);
+    aCtx.stroke();
+    aCtx.restore();
+
+    // Raised bump capsule for each sprinkle
+    bCtx.save();
+    bCtx.translate(sx, sy);
+    bCtx.rotate(rot);
+    bCtx.lineCap = 'round';
+    bCtx.strokeStyle = '#fafafa';
+    bCtx.lineWidth = wid + 1;
+    bCtx.beginPath();
+    bCtx.moveTo(-len * 0.5, 0);
+    bCtx.lineTo(len * 0.5, 0);
+    bCtx.stroke();
+    bCtx.restore();
+  }
+
+  return {
+    sideMap: toTexture(albedo.canvas, true),
+    sideBump: toTexture(bump.canvas, false),
+  };
+}
+
+interface CustomRimTheme {
+  edgeStops: [string, string, string];
+  bandStops: [string, string, string];
+  pinstripeMain: string;
+  pinstripeSub: string;
+  labelText: string;
+  textStops: [string, string, string];
+  textStroke: string;
+  textShadow: string;
+  diamondColor: string;
+  dimpleColor: string;
+  seed: number;
+}
+
+function generateBrandedCheeseRimMap(theme: CustomRimTheme): THREE.CanvasTexture {
+  const W = 1024;
+  const H = 512;
+  const { canvas, ctx } = makeCanvas(W, H);
+  const rng = createRng(theme.seed);
+
+  const rimGrad = ctx.createLinearGradient(0, 0, 0, H);
+  rimGrad.addColorStop(0.0, theme.edgeStops[0]);
+  rimGrad.addColorStop(0.12, theme.edgeStops[1]);
+  rimGrad.addColorStop(0.24, theme.edgeStops[2]);
+  rimGrad.addColorStop(0.76, theme.edgeStops[2]);
+  rimGrad.addColorStop(0.88, theme.edgeStops[1]);
+  rimGrad.addColorStop(1.0, theme.edgeStops[0]);
+  ctx.fillStyle = rimGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle rim speckles/dimples on top & bottom edges
+  for (let i = 0; i < 36; i++) {
+    const x = rng() * W;
+    const isTop = i % 2 === 0;
+    const y = isTop ? 14 + rng() * 76 : H - 14 - rng() * 76;
+    const rx = 7 + rng() * 12;
+    const ry = 5 + rng() * 8;
+    const drawDimple = (px: number) => {
+      ctx.fillStyle = theme.dimpleColor;
+      ctx.beginPath();
+      ctx.ellipse(px, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawDimple(x);
+    if (x < 30) drawDimple(x + W);
+    if (x > W - 30) drawDimple(x - W);
+  }
+
+  const bandTop = Math.round(H * 0.21);
+  const bandH = Math.round(H * 0.58);
+  const bandBot = bandTop + bandH;
+
+  ctx.fillStyle = 'rgba(20, 10, 4, 0.36)';
+  ctx.fillRect(0, bandTop - 7, W, bandH + 14);
+
+  const bandGrad = ctx.createLinearGradient(0, bandTop, 0, bandBot);
+  bandGrad.addColorStop(0.0, theme.bandStops[0]);
+  bandGrad.addColorStop(0.5, theme.bandStops[1]);
+  bandGrad.addColorStop(1.0, theme.bandStops[2]);
+  ctx.fillStyle = bandGrad;
+  ctx.fillRect(0, bandTop, W, bandH);
+
+  // Subtle sheen lines across the center band
+  for (let i = 0; i < 140; i++) {
+    const gy = bandTop + rng() * bandH;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 240, 210, 0.04)' : 'rgba(12, 6, 4, 0.05)';
+    ctx.fillRect(0, gy, W, 1 + rng() * 2);
+  }
+
+  // Twin pinstripe borders
+  ctx.fillStyle = theme.pinstripeMain;
+  ctx.fillRect(0, bandTop + 10, W, 6);
+  ctx.fillRect(0, bandBot - 16, W, 6);
+  ctx.fillStyle = theme.pinstripeSub;
+  ctx.fillRect(0, bandTop + 16, W, 3);
+  ctx.fillRect(0, bandBot - 19, W, 3);
+
+  const midY = H * 0.5;
+  for (let rep = 0; rep < 2; rep++) {
+    const base = rep * 512;
+    drawStylizedMouseEmblem(ctx, base + 94, midY, 62);
+
+    ctx.save();
+    ctx.font = '900 56px "Trebuchet MS", "Arial Black", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const textX = base + 332;
+    const textY = midY + 3;
+
+    ctx.fillStyle = theme.textShadow;
+    ctx.fillText(theme.labelText, textX + 3, textY + 5);
+
+    ctx.strokeStyle = theme.textStroke;
+    ctx.lineWidth = 7;
+    ctx.lineJoin = 'round';
+    ctx.strokeText(theme.labelText, textX, textY);
+
+    const textGrad = ctx.createLinearGradient(0, midY - 30, 0, midY + 30);
+    textGrad.addColorStop(0, theme.textStops[0]);
+    textGrad.addColorStop(0.55, theme.textStops[1]);
+    textGrad.addColorStop(1, theme.textStops[2]);
+    ctx.fillStyle = textGrad;
+    ctx.fillText(theme.labelText, textX, textY);
+
+    ctx.fillStyle = theme.diamondColor;
+    for (const dx of [-160, 160]) {
+      ctx.beginPath();
+      ctx.moveTo(textX + dx, midY - 7);
+      ctx.lineTo(textX + dx + 7, midY);
+      ctx.lineTo(textX + dx, midY + 7);
+      ctx.lineTo(textX + dx - 7, midY);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  return toTexture(canvas, true);
+}
+
+function generateBirthdayRimMap(): THREE.CanvasTexture {
+  const W = 1024;
+  const H = 512;
+  const { canvas, ctx } = makeCanvas(W, H);
+  const rng = createRng(88421);
+
+  // Soft pastel vanilla cake base along edges
+  const baseGrad = ctx.createLinearGradient(0, 0, 0, H);
+  baseGrad.addColorStop(0.0, '#ffe8b8');
+  baseGrad.addColorStop(0.14, '#fff4d6');
+  baseGrad.addColorStop(0.5, '#ff99c2');
+  baseGrad.addColorStop(0.86, '#fff4d6');
+  baseGrad.addColorStop(1.0, '#ffe8b8');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Rich glossy pink buttercream frosting center band with wavy drips
+  const bandTop = Math.round(H * 0.16);
+  const bandBot = Math.round(H * 0.84);
+  const frostGrad = ctx.createLinearGradient(0, bandTop, 0, bandBot);
+  frostGrad.addColorStop(0.0, '#ff87b8');
+  frostGrad.addColorStop(0.25, '#ffa6cb');
+  frostGrad.addColorStop(0.5, '#ff92bf');
+  frostGrad.addColorStop(0.75, '#f97eb3');
+  frostGrad.addColorStop(1.0, '#eb6ca3');
+  ctx.fillStyle = frostGrad;
+
+  ctx.beginPath();
+  ctx.moveTo(0, bandTop);
+  for (let x = 0; x <= W; x += 16) {
+    const wave = Math.sin((x / W) * Math.PI * 2 * 10) * 16 + Math.cos((x / W) * Math.PI * 2 * 5) * 6;
+    ctx.lineTo(x, bandTop + wave);
+  }
+  for (let x = W; x >= 0; x -= 16) {
+    const wave = Math.sin((x / W) * Math.PI * 2 * 10 + 1.1) * 16 + Math.cos((x / W) * Math.PI * 2 * 5) * 6;
+    ctx.lineTo(x, bandBot + wave);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  // White vanilla piping trim lines
+  ctx.strokeStyle = '#fff9ef';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 16) {
+    const y = bandTop + 26 + Math.sin((x / W) * Math.PI * 2 * 16) * 4;
+    if (x === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 16) {
+    const y = bandBot - 26 + Math.sin((x / W) * Math.PI * 2 * 16) * 4;
+    if (x === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Colorful rainbow sprinkles across the pink frosting rim
+  const sprinkleColors = ['#fff59d', '#4dd0ff', '#69f0ae', '#ce93d8', '#ff8a65', '#ffffff'];
+  for (let i = 0; i < 120; i++) {
+    const sx = rng() * W;
+    const sy = bandTop + 34 + rng() * (bandBot - bandTop - 68);
+    const rot = rng() * Math.PI;
+    const len = 12 + rng() * 10;
+    const color = sprinkleColors[i % sprinkleColors.length];
+    const drawSprinkle = (px: number) => {
+      ctx.save();
+      ctx.translate(px, sy);
+      ctx.rotate(rot);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.5, 0);
+      ctx.lineTo(len * 0.5, 0);
+      ctx.stroke();
+      ctx.restore();
+    };
+    drawSprinkle(sx);
+    if (sx < 24) drawSprinkle(sx + W);
+    if (sx > W - 24) drawSprinkle(sx - W);
+  }
+
+  // Festive piped lettering + mouse badge repeated twice
+  const midY = H * 0.5;
+  for (let rep = 0; rep < 2; rep++) {
+    const base = rep * 512;
+    drawStylizedMouseEmblem(ctx, base + 94, midY, 58);
+
+    ctx.save();
+    ctx.font = '900 54px "Trebuchet MS", "Arial Black", Impact, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textX = base + 332;
+    const textY = midY + 2;
+
+    ctx.fillStyle = '#a8326a';
+    ctx.fillText('BIRTHDAY', textX + 3, textY + 5);
+
+    ctx.strokeStyle = '#c43e7d';
+    ctx.lineWidth = 8;
+    ctx.lineJoin = 'round';
+    ctx.strokeText('BIRTHDAY', textX, textY);
+
+    const textGrad = ctx.createLinearGradient(0, midY - 28, 0, midY + 28);
+    textGrad.addColorStop(0, '#ffffff');
+    textGrad.addColorStop(0.55, '#fff6cc');
+    textGrad.addColorStop(1, '#ffe078');
+    ctx.fillStyle = textGrad;
+    ctx.fillText('BIRTHDAY', textX, textY);
+    ctx.restore();
+  }
+
+  return toTexture(canvas, true);
+}
+
+export function createCheeseSkinTextures(skin: CheeseSkinId): CheeseSkinTextures {
+  const cached = cheeseSkinCache.get(skin);
+  if (cached) {
+    return cached;
+  }
+
+  let result: CheeseSkinTextures;
+
+  switch (skin) {
+    case 'swiss': {
+      const { cheeseSideMap, cheeseSideBump } = generateCheeseSideTextures();
+      const cheeseRimMap = generateCheeseRimMap();
+      result = {
+        sideMap: cheeseSideMap,
+        sideBump: cheeseSideBump,
+        rimMap: cheeseRimMap,
+      };
+      break;
+    }
+
+    case 'cheddar': {
+      const { sideMap, sideBump } = generateCheddarSideTextures();
+      const rimMap = generateBrandedCheeseRimMap({
+        edgeStops: ['#cf660e', '#f28b1c', '#dc7212'],
+        bandStops: ['#6e2b06', '#8d3a0b', '#572004'],
+        pinstripeMain: '#ffcf66',
+        pinstripeSub: '#c97214',
+        labelText: 'CHEDDAR',
+        textStops: ['#fff7db', '#ffd873', '#f59f20'],
+        textStroke: '#4a1b04',
+        textShadow: '#2e1002',
+        diamondColor: '#ffd466',
+        dimpleColor: 'rgba(130, 52, 6, 0.34)',
+        seed: 7741,
+      });
+      result = { sideMap, sideBump, rimMap };
+      break;
+    }
+
+    case 'blue': {
+      const { sideMap, sideBump } = generateBlueSideTextures();
+      const rimMap = generateBrandedCheeseRimMap({
+        edgeStops: ['#b8b29b', '#e6dfc8', '#c8c0a6'],
+        bandStops: ['#2b3b4c', '#3d546a', '#212e3c'],
+        pinstripeMain: '#e8c468',
+        pinstripeSub: '#8fa4b8',
+        labelText: 'SKY BLUE',
+        textStops: ['#f6fcff', '#a8e8ea', '#e8c468'],
+        textStroke: '#172330',
+        textShadow: '#0d151e',
+        diamondColor: '#66d6d2',
+        dimpleColor: 'rgba(42, 86, 98, 0.32)',
+        seed: 7753,
+      });
+      result = { sideMap, sideBump, rimMap };
+      break;
+    }
+
+    case 'gouda': {
+      const { sideMap, sideBump } = generateGoudaSideTextures();
+      const rimMap = generateBrandedCheeseRimMap({
+        edgeStops: ['#9c111d', '#d92132', '#b81725'],
+        bandStops: ['#8a0d18', '#b81524', '#6d0912'],
+        pinstripeMain: '#ffd966',
+        pinstripeSub: '#cc8f1a',
+        labelText: 'GOUDA',
+        textStops: ['#fff9e0', '#ffe078', '#f2b024'],
+        textStroke: '#57070e',
+        textShadow: '#380408',
+        diamondColor: '#ffe078',
+        dimpleColor: 'rgba(92, 6, 14, 0.28)',
+        seed: 7789,
+      });
+      result = { sideMap, sideBump, rimMap };
+      break;
+    }
+
+    case 'birthday': {
+      const { sideMap, sideBump } = generateBirthdaySideTextures();
+      const rimMap = generateBirthdayRimMap();
+      result = { sideMap, sideBump, rimMap };
+      break;
+    }
+  }
+
+  cheeseSkinCache.set(skin, result);
+  return result;
+}
+
 export function createGameTextures(): GameTextures {
   const { woodMap, woodBump, woodRoughness } = generateHoneyOakPlanks();
   const trimYellowMap = generatePaintedTrim([246, 193, 44], 1101);
@@ -1191,6 +1937,13 @@ export function createGameTextures(): GameTextures {
   const trimRedMap = generatePaintedTrim([234, 78, 62], 3313);
   const { cheeseSideMap, cheeseSideBump } = generateCheeseSideTextures();
   const cheeseRimMap = generateCheeseRimMap();
+  if (!cheeseSkinCache.has('swiss')) {
+    cheeseSkinCache.set('swiss', {
+      sideMap: cheeseSideMap,
+      sideBump: cheeseSideBump,
+      rimMap: cheeseRimMap,
+    });
+  }
   const stripeRedWhiteMap = generateStripeRedWhite();
   const checkerRedWhiteMap = generateCheckerRedWhite();
   const toyBlueMap = generateToyBlueMap();

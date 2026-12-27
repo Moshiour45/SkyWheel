@@ -62,6 +62,7 @@ export class FollowCamera {
 
   private shakeIntensity = 0;
   private shakePhase = 0;
+  private strikePunchTimer = 0;
 
   private currentLookTarget = new THREE.Vector3(0, 1.5, 3.5);
   private currentCamPos = new THREE.Vector3(0, 4.2, 11.1);
@@ -119,6 +120,11 @@ export class FollowCamera {
     this.shakeIntensity = Math.min(1.0, Math.max(this.shakeIntensity, intensity));
   }
 
+  triggerStrikePunch(): void {
+    this.strikePunchTimer = 0.35;
+    this.triggerShake(0.28);
+  }
+
   setResize(width: number, height: number): void {
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
@@ -132,6 +138,7 @@ export class FollowCamera {
     this.yaw = wrapAngle(yaw);
     this.pitch = DEFAULT_PITCH;
     this.shakeIntensity = 0;
+    this.strikePunchTimer = 0;
     this.manualLookTimer = 0;
     this.stumbleBlend = 0;
     this.portraitBlend = this.isPortrait ? 1 : 0;
@@ -147,7 +154,7 @@ export class FollowCamera {
     this.initialized = true;
   }
 
-  update(dt: number, state: WheelPhysicsState, autoFollow: boolean): void {
+  update(dt: number, state: WheelPhysicsState, autoFollow: boolean, feverActive = false): void {
     const safeDt = clamp(dt, 0.0001, 0.1);
 
     if (!this.initialized) {
@@ -158,6 +165,12 @@ export class FollowCamera {
     if (this.manualLookTimer > 0) {
       this.manualLookTimer = Math.max(0, this.manualLookTimer - safeDt);
     }
+
+    if (this.strikePunchTimer > 0) {
+      this.strikePunchTimer = Math.max(0, this.strikePunchTimer - safeDt);
+    }
+    const strikePulse =
+      this.strikePunchTimer > 0 ? Math.sin((this.strikePunchTimer / 0.35) * Math.PI) : 0;
 
     const isStumbling =
       !state.fellFromSky &&
@@ -203,12 +216,17 @@ export class FollowCamera {
     const stumbleAlpha = 1 - Math.exp(-7.0 * safeDt);
     this.stumbleBlend += (stumbleTarget - this.stumbleBlend) * stumbleAlpha;
 
-    // Smooth zoom damping (with portrait pullback bonus + subtle stumble framing margin)
-    const desiredDistance =
+    // Smooth zoom damping (with portrait pullback bonus, subtle stumble margin, and strike punch)
+    const strikeZoomPull = strikePulse * 1.15;
+    const desiredDistance = Math.max(
+      4.2,
       this.targetDistance +
-      PORTRAIT_DISTANCE_BONUS * this.portraitBlend +
-      0.55 * this.stumbleBlend;
-    const zoomAlpha = 1 - Math.exp(-10.0 * safeDt);
+        PORTRAIT_DISTANCE_BONUS * this.portraitBlend +
+        0.55 * this.stumbleBlend -
+        strikeZoomPull,
+    );
+    const zoomRate = strikePulse > 0 ? 18.0 : 10.0;
+    const zoomAlpha = 1 - Math.exp(-zoomRate * safeDt);
     this.distance += (desiredDistance - this.distance) * zoomAlpha;
 
     // Look target slightly above wheel center with subtle forward velocity lead
@@ -238,13 +256,17 @@ export class FollowCamera {
     const posAlpha = 1 - Math.exp(-posRate * safeDt);
     this.currentCamPos.lerp(this.desiredCamPos, posAlpha);
 
-    // Dynamic speed FOV boost (58 -> 68 deg, +8 deg in narrow portrait viewports)
+    // Dynamic speed FOV boost (58 -> 68 deg, +8 deg portrait, +3.5 deg fever, +strike punch)
     const effectiveSpeed = isStumbling || state.fellFromSky ? 0 : state.speed;
     const speedRatio = clamp((effectiveSpeed - 2.0) / 11.5, 0, 1);
     const baseFov = BASE_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
     const maxFov = MAX_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
-    const desiredFov = baseFov + (maxFov - baseFov) * speedRatio;
-    const fovAlpha = 1 - Math.exp(-5.5 * safeDt);
+    const feverFovBonus = feverActive && !isStumbling && !state.fellFromSky ? 3.5 : 0;
+    const strikeFovPunch = strikePulse * 4.5;
+    const desiredFov =
+      baseFov + (maxFov - baseFov) * speedRatio + feverFovBonus + strikeFovPunch;
+    const fovRate = strikePulse > 0 ? 18.0 : 5.5;
+    const fovAlpha = 1 - Math.exp(-fovRate * safeDt);
     const nextFov = this.camera.fov + (desiredFov - this.camera.fov) * fovAlpha;
     if (Math.abs(nextFov - this.camera.fov) > 0.01) {
       this.camera.fov = nextFov;
