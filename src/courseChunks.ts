@@ -1,12 +1,29 @@
 import * as THREE from 'three';
 import type RAPIER from '@dimforge/rapier3d-compat';
-import type { DifficultyTierInfo, GameTextures, Quat, Vec3 } from './types';
+import type {
+  DifficultyTierInfo,
+  GameTextures,
+  LandmarkKind,
+  PowerUpKind,
+  Quat,
+  Vec3,
+} from './types';
 
 export interface EndlessCoursePhysicsAdapter {
   addStaticBox(pos: Vec3, halfExtents: Vec3, rot?: Quat, friction?: number): RAPIER.Collider;
   addKinematicBox(
     pos: Vec3,
     halfExtents: Vec3,
+    rot?: Quat,
+    friction?: number,
+  ): {
+    body: RAPIER.RigidBody;
+    collider: RAPIER.Collider;
+  };
+  addKinematicCylinder(
+    pos: Vec3,
+    halfHeight: number,
+    radius: number,
     rot?: Quat,
     friction?: number,
   ): {
@@ -46,7 +63,13 @@ export type ChunkArchetype =
   | 'SeesawCrossing'
   | 'BowlingAlley'
   | 'SplitPath'
-  | 'CloudFerry';
+  | 'CloudFerry'
+  | 'EscalatingRamps'
+  | 'BankedTrack'
+  | 'RollingLogs'
+  | 'LandmarkCircus'
+  | 'LandmarkButterHighway'
+  | 'LandmarkKitchen';
 
 type TrimVariant = 'yellow' | 'blue' | 'red' | 'none';
 
@@ -75,6 +98,7 @@ export interface ChunkStepZone {
   isGapLanding: boolean;
   visited: boolean;
   isSafeRecovery: boolean;
+  isBankedTrack?: boolean;
 }
 
 export interface ChunkMilestone {
@@ -102,6 +126,9 @@ export interface ChunkWedge {
   collected: boolean;
   popping: boolean;
   popProgress: number;
+  falling?: boolean;
+  targetY?: number;
+  fallSpeed?: number;
 }
 
 export interface ChunkBowlingPin {
@@ -186,6 +213,68 @@ export interface SpineSample {
   dist: number;
 }
 
+export interface BarrelPathPoint {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  roll: number;
+}
+
+export interface ChunkRollingBarrel {
+  id: number;
+  body: RAPIER.RigidBody;
+  mesh: THREE.Group;
+  path: BarrelPathPoint[];
+  radius: number;
+  speed: number;
+  phase: number;
+  totalLength: number;
+  currentPos: Vec3;
+  currentYaw: number;
+  dodged: boolean;
+}
+
+export interface ChunkRollingLog {
+  body: RAPIER.RigidBody;
+  mesh: THREE.Group;
+  center: Vec3;
+  yaw: number;
+  spinSpeed: number;
+  phase: number;
+}
+
+export interface ChunkCircusHoop {
+  id: number;
+  center: Vec3;
+  root: THREE.Group;
+  ringMesh: THREE.Mesh;
+  haloMesh: THREE.Mesh;
+  cleared: boolean;
+  clearAnim: number;
+  phase: number;
+}
+
+export interface ChunkPowerUp {
+  id: number;
+  kind: PowerUpKind;
+  position: Vec3;
+  root: THREE.Group;
+  auraRing: THREE.Mesh;
+  baseY: number;
+  phase: number;
+  collected: boolean;
+  popping: boolean;
+  popProgress: number;
+}
+
+export interface ChunkLandmarkInfo {
+  kind: LandmarkKind;
+  name: string;
+  triggerPos: Vec3;
+  entered: boolean;
+}
+
 export interface CourseChunk {
   segmentIndex: number;
   archetype: ChunkArchetype;
@@ -208,6 +297,11 @@ export interface CourseChunk {
   bouncePads: ChunkBouncePad[];
   ferries: ChunkMovingFerry[];
   pendulums: ChunkPendulum[];
+  barrels: ChunkRollingBarrel[];
+  rollingLogs: ChunkRollingLog[];
+  hoops: ChunkCircusHoop[];
+  powerUps: ChunkPowerUp[];
+  landmark: ChunkLandmarkInfo | null;
   flames: ChunkAnimatedFlame[];
   bulbs: ChunkTwinkleBulb[];
   spineSamples: SpineSample[];
@@ -223,6 +317,9 @@ export interface ChunkIdAllocators {
   nextPinId: () => number;
   nextBoostPadId: () => number;
   nextBouncePadId: () => number;
+  nextPowerUpId: () => number;
+  nextHoopId: () => number;
+  nextBarrelId: () => number;
 }
 
 export interface BuildChunkParams {
@@ -233,6 +330,7 @@ export interface BuildChunkParams {
   physics: EndlessCoursePhysicsAdapter;
   rng: () => number;
   allocators: ChunkIdAllocators;
+  spawnPowerUpKind?: PowerUpKind | null;
 }
 
 // Physical fairness & world bounds constants
@@ -242,7 +340,7 @@ const WOOD_TILE_V = 2.6;
 const TRIM_TILE = 1.6;
 const MAX_YAW_RAD = (52 * Math.PI) / 180;
 const MIN_ELEV_Y = 0;
-const MAX_ELEV_Y = 26;
+const MAX_ELEV_Y = 44;
 const MAX_GAP_M = 3.1;
 const MIN_PLANK_WIDTH_M = 1.35;
 const MAX_SLOPE_TAN = Math.tan((13.6 * Math.PI) / 180); // strictly <= 14 deg
@@ -363,6 +461,23 @@ export class CourseAssetPool {
   readonly bellGoldMat: THREE.MeshStandardMaterial;
   readonly ladleWoodMat: THREE.MeshStandardMaterial;
 
+  // 6th-Addition pooled materials (barrels, logs, landmarks, power-ups)
+  readonly barrelWoodMat: THREE.MeshStandardMaterial;
+  readonly barrelBandMat: THREE.MeshStandardMaterial;
+  readonly rollingPinHandleMat: THREE.MeshStandardMaterial;
+  readonly toastCrustMat: THREE.MeshStandardMaterial;
+  readonly toastCrumbMat: THREE.MeshStandardMaterial;
+  readonly hoopGoldMat: THREE.MeshStandardMaterial;
+  readonly hoopClearedMat: THREE.MeshStandardMaterial;
+  readonly hoopHaloMat: THREE.MeshBasicMaterial;
+  readonly powerUpUmbrellaAuraMat: THREE.MeshBasicMaterial;
+  readonly powerUpMagnetRedMat: THREE.MeshStandardMaterial;
+  readonly powerUpMagnetTipMat: THREE.MeshStandardMaterial;
+  readonly powerUpMagnetAuraMat: THREE.MeshBasicMaterial;
+  readonly powerUpMegaWaxMat: THREE.MeshStandardMaterial;
+  readonly powerUpMegaAuraMat: THREE.MeshBasicMaterial;
+  readonly logWoodMat: THREE.MeshStandardMaterial;
+
   // Pooled common prop geometries
   readonly wedgeBodyGeo: THREE.ExtrudeGeometry;
   readonly wedgeHoleGeo: THREE.SphereGeometry;
@@ -416,6 +531,27 @@ export class CourseAssetPool {
   readonly pendulumBellClapperGeo: THREE.SphereGeometry;
   readonly pendulumLadleBowlGeo: THREE.SphereGeometry;
   readonly pendulumLadleRimGeo: THREE.TorusGeometry;
+
+  // 6th-Addition pooled geometries
+  readonly barrelBodyGeo: THREE.CylinderGeometry;
+  readonly barrelBandGeo: THREE.CylinderGeometry;
+  readonly rollingPinBodyGeo: THREE.CylinderGeometry;
+  readonly rollingPinHandleGeo: THREE.CylinderGeometry;
+  readonly hoopTorusGeo: THREE.TorusGeometry;
+  readonly hoopHaloGeo: THREE.RingGeometry;
+  readonly hoopBaseGeo: THREE.BoxGeometry;
+  readonly powerUpAuraRingGeo: THREE.RingGeometry;
+  readonly umbrellaStemGeo: THREE.CylinderGeometry;
+  readonly umbrellaCanopyGeo: THREE.ConeGeometry;
+  readonly umbrellaTipGeo: THREE.SphereGeometry;
+  readonly magnetArcGeo: THREE.TorusGeometry;
+  readonly magnetLegGeo: THREE.CylinderGeometry;
+  readonly magnetTipGeo: THREE.CylinderGeometry;
+  readonly megaGoudaGeo: THREE.CylinderGeometry;
+  readonly megaCrownBandGeo: THREE.CylinderGeometry;
+  readonly megaCrownSpikeGeo: THREE.ConeGeometry;
+  readonly logCapRingGeo: THREE.TorusGeometry;
+  readonly logAxleHubGeo: THREE.CylinderGeometry;
 
   private readonly allMaterials: THREE.Material[] = [];
   private readonly allGeometries: THREE.BufferGeometry[] = [];
@@ -783,6 +919,153 @@ export class CourseAssetPool {
       }),
     );
 
+    // 6th-Addition pooled materials
+    this.barrelWoodMat = regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.woodMap,
+        bumpMap: textures.woodBump,
+        bumpScale: 0.03,
+        color: new THREE.Color('#a46434'),
+        roughness: 0.68,
+        metalness: 0.06,
+      }),
+    );
+
+    this.barrelBandMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#2d3036'),
+        roughness: 0.42,
+        metalness: 0.78,
+      }),
+    );
+
+    this.rollingPinHandleMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#d9382e'),
+        roughness: 0.34,
+        metalness: 0.08,
+      }),
+    );
+
+    this.toastCrustMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#a85d22'),
+        roughness: 0.72,
+        metalness: 0.03,
+      }),
+    );
+
+    this.toastCrumbMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#f4c873'),
+        emissive: new THREE.Color('#6b3f00'),
+        emissiveIntensity: 0.16,
+        roughness: 0.62,
+        metalness: 0.04,
+      }),
+    );
+
+    this.hoopGoldMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#ffd43b'),
+        emissive: new THREE.Color('#ff9e00'),
+        emissiveIntensity: 0.95,
+        roughness: 0.22,
+        metalness: 0.62,
+      }),
+    );
+
+    this.hoopClearedMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#fff9d6'),
+        emissive: new THREE.Color('#ffe055'),
+        emissiveIntensity: 2.3,
+        roughness: 0.16,
+        metalness: 0.4,
+      }),
+    );
+
+    this.hoopHaloMat = regMat(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffe270'),
+        transparent: true,
+        opacity: 0.26,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+
+    this.powerUpUmbrellaAuraMat = regMat(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#5ce1e6'),
+        transparent: true,
+        opacity: 0.52,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+
+    this.powerUpMagnetRedMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#e63946'),
+        emissive: new THREE.Color('#8c1420'),
+        emissiveIntensity: 0.48,
+        roughness: 0.28,
+        metalness: 0.35,
+      }),
+    );
+
+    this.powerUpMagnetTipMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#edf2f7'),
+        emissive: new THREE.Color('#7ca3d6'),
+        emissiveIntensity: 0.3,
+        roughness: 0.2,
+        metalness: 0.85,
+      }),
+    );
+
+    this.powerUpMagnetAuraMat = regMat(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffd166'),
+        transparent: true,
+        opacity: 0.52,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+
+    this.powerUpMegaWaxMat = regMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#e02d2d'),
+        emissive: new THREE.Color('#7a1010'),
+        emissiveIntensity: 0.38,
+        roughness: 0.3,
+        metalness: 0.14,
+      }),
+    );
+
+    this.powerUpMegaAuraMat = regMat(
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffbe0b'),
+        transparent: true,
+        opacity: 0.58,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+
+    this.logWoodMat = regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.woodMap,
+        bumpMap: textures.woodBump,
+        bumpScale: 0.04,
+        color: new THREE.Color('#ba7d42'),
+        roughness: 0.72,
+        metalness: 0.05,
+      }),
+    );
+
     // Pooled Swiss cheese wedge geometry (scale 1.15)
     const wScale = 1.15;
     const wRadius = 0.44 * wScale;
@@ -899,6 +1182,49 @@ export class CourseAssetPool {
       new THREE.SphereGeometry(0.46, 16, 12, 0, Math.PI * 2, Math.PI * 0.45, Math.PI * 0.55),
     );
     this.pendulumLadleRimGeo = regGeo(new THREE.TorusGeometry(0.46, 0.055, 8, 20));
+
+    // 6th-Addition pooled geometries
+    const barrelBody = new THREE.CylinderGeometry(0.39, 0.39, 1.24, 14);
+    barrelBody.rotateZ(Math.PI * 0.5);
+    this.barrelBodyGeo = regGeo(barrelBody);
+
+    const barrelBand = new THREE.CylinderGeometry(0.415, 0.415, 0.11, 14);
+    barrelBand.rotateZ(Math.PI * 0.5);
+    this.barrelBandGeo = regGeo(barrelBand);
+
+    const rollingPinBody = new THREE.CylinderGeometry(0.34, 0.34, 2.1, 14);
+    rollingPinBody.rotateZ(Math.PI * 0.5);
+    this.rollingPinBodyGeo = regGeo(rollingPinBody);
+
+    const rollingPinHandle = new THREE.CylinderGeometry(0.11, 0.13, 0.46, 10);
+    rollingPinHandle.rotateZ(Math.PI * 0.5);
+    this.rollingPinHandleGeo = regGeo(rollingPinHandle);
+
+    this.hoopTorusGeo = regGeo(new THREE.TorusGeometry(2.05, 0.13, 12, 32));
+    this.hoopHaloGeo = regGeo(new THREE.RingGeometry(1.75, 2.18, 28));
+    this.hoopBaseGeo = regGeo(new THREE.BoxGeometry(0.95, 0.24, 0.46));
+
+    this.powerUpAuraRingGeo = regGeo(new THREE.RingGeometry(0.55, 0.74, 24));
+    this.umbrellaStemGeo = regGeo(new THREE.CylinderGeometry(0.032, 0.032, 0.92, 8));
+    this.umbrellaCanopyGeo = regGeo(new THREE.ConeGeometry(0.54, 0.32, 12));
+    this.umbrellaTipGeo = regGeo(new THREE.SphereGeometry(0.055, 8, 6));
+    this.magnetArcGeo = regGeo(new THREE.TorusGeometry(0.3, 0.092, 10, 20, Math.PI));
+    this.magnetLegGeo = regGeo(new THREE.CylinderGeometry(0.092, 0.092, 0.26, 10));
+    this.magnetTipGeo = regGeo(new THREE.CylinderGeometry(0.095, 0.095, 0.12, 10));
+
+    const megaGouda = new THREE.CylinderGeometry(0.4, 0.4, 0.24, 18);
+    megaGouda.rotateZ(Math.PI * 0.5);
+    this.megaGoudaGeo = regGeo(megaGouda);
+    this.megaCrownBandGeo = regGeo(new THREE.CylinderGeometry(0.21, 0.17, 0.11, 8));
+    this.megaCrownSpikeGeo = regGeo(new THREE.ConeGeometry(0.06, 0.17, 6));
+
+    const logCapRing = new THREE.TorusGeometry(0.68, 0.06, 8, 20);
+    logCapRing.rotateY(Math.PI * 0.5);
+    this.logCapRingGeo = regGeo(logCapRing);
+
+    const logAxleHub = new THREE.CylinderGeometry(0.16, 0.16, 0.32, 10);
+    logAxleHub.rotateZ(Math.PI * 0.5);
+    this.logAxleHubGeo = regGeo(logAxleHub);
   }
 
   getTrimMat(variant: TrimVariant): THREE.Material | null {
@@ -967,59 +1293,73 @@ export function chooseNextArchetype(
   // Milestone introductions in Tier 2 & 3 so players meet every fun mechanic smoothly
   if (segmentIndex === 5) return 'SkySteps';
   if (segmentIndex === 6) return 'BowlingAlley';
+  if (segmentIndex === 7) return 'EscalatingRamps';
+  if (segmentIndex === 8) return 'BankedTrack';
   if (segmentIndex === 10) return 'PlankBridge';
   if (segmentIndex === 11) return 'CloudFerry';
-  if (segmentIndex === 12) return 'SeesawCrossing';
-  if (segmentIndex === 13) return 'SlalomDeck';
-  if (segmentIndex === 14) return 'SplitPath';
+  if (segmentIndex === 12) return 'RollingLogs';
+  if (segmentIndex === 13) return 'SeesawCrossing';
+  if (segmentIndex === 14) return 'SlalomDeck';
+  if (segmentIndex === 15) return 'SplitPath';
 
   let pool: [ChunkArchetype, number][];
   if (segmentIndex <= 9) {
     // Tier 2: Sunny Sky Steps (Easy)
     pool = [
-      ['SkySteps', 3.0],
-      ['BowlingAlley', 2.2],
-      ['SlalomDeck', 2.0],
-      ['GentleRampClimb', 2.0],
-      ['WideBoardwalk', 1.2],
+      ['SkySteps', 2.6],
+      ['EscalatingRamps', 2.4],
+      ['BankedTrack', 2.4],
+      ['BowlingAlley', 2.0],
+      ['SlalomDeck', 1.8],
+      ['GentleRampClimb', 1.8],
+      ['WideBoardwalk', 1.0],
     ];
   } else if (segmentIndex <= 15) {
     // Tier 3: Cloud Bridges (Medium)
     pool = [
-      ['PlankBridge', 2.4],
-      ['CloudFerry', 2.4],
-      ['SeesawCrossing', 2.0],
-      ['SplitPath', 2.1],
-      ['SkySteps', 1.8],
-      ['BowlingAlley', 1.5],
-      ['SlalomDeck', 2.0],
-      ['GentleRampClimb', 1.3],
+      ['PlankBridge', 2.2],
+      ['CloudFerry', 2.2],
+      ['RollingLogs', 2.2],
+      ['EscalatingRamps', 2.2],
+      ['BankedTrack', 2.3],
+      ['SeesawCrossing', 1.9],
+      ['SplitPath', 1.9],
+      ['SkySteps', 1.7],
+      ['BowlingAlley', 1.4],
+      ['SlalomDeck', 1.8],
+      ['GentleRampClimb', 1.2],
     ];
   } else if (segmentIndex <= 24) {
     // Tier 4: Skyway Gauntlet (Med-Hard)
     pool = [
-      ['PlankBridge', 2.2],
-      ['CloudFerry', 2.4],
-      ['SkySteps', 2.3],
-      ['SlalomDeck', 2.3],
-      ['SeesawCrossing', 1.9],
-      ['SplitPath', 2.0],
-      ['GentleRampClimb', 1.6],
-      ['BowlingAlley', 1.5],
-      ['WideBoardwalk', 0.8],
+      ['EscalatingRamps', 2.4],
+      ['BankedTrack', 2.5],
+      ['RollingLogs', 2.3],
+      ['PlankBridge', 2.0],
+      ['CloudFerry', 2.2],
+      ['SkySteps', 2.1],
+      ['SlalomDeck', 2.1],
+      ['SeesawCrossing', 1.8],
+      ['SplitPath', 1.9],
+      ['GentleRampClimb', 1.5],
+      ['BowlingAlley', 1.4],
+      ['WideBoardwalk', 0.7],
     ];
   } else {
     // Tier 5+: Nimbus Mastery (Hard -> Endless)
     pool = [
-      ['PlankBridge', 2.2],
-      ['CloudFerry', 2.5],
-      ['SkySteps', 2.4],
-      ['SlalomDeck', 2.3],
-      ['SeesawCrossing', 2.0],
-      ['SplitPath', 2.1],
-      ['GentleRampClimb', 1.7],
-      ['BowlingAlley', 1.5],
-      ['WideBoardwalk', 0.7],
+      ['EscalatingRamps', 2.5],
+      ['BankedTrack', 2.6],
+      ['RollingLogs', 2.4],
+      ['PlankBridge', 2.0],
+      ['CloudFerry', 2.3],
+      ['SkySteps', 2.2],
+      ['SlalomDeck', 2.1],
+      ['SeesawCrossing', 1.9],
+      ['SplitPath', 2.0],
+      ['GentleRampClimb', 1.6],
+      ['BowlingAlley', 1.4],
+      ['WideBoardwalk', 0.6],
     ];
   }
 
@@ -1046,12 +1386,15 @@ function pickElevationTarget(
   preferClimb = false,
 ): number {
   let dy: number;
-  if (currentY >= MAX_ELEV_Y - 4.5) {
+  if (currentY >= MAX_ELEV_Y - 5.5) {
     dy = -(0.45 + rng() * 0.55) * maxDelta;
-  } else if (currentY <= MIN_ELEV_Y + 2.5) {
+  } else if (currentY <= MIN_ELEV_Y + 3.0) {
     dy = (0.35 + rng() * 0.65) * maxDelta;
+  } else if (currentY > 14 && rng() < 0.24) {
+    // Occasional gentle valley descent so tall climbs up to 44m feel dramatic and fair
+    dy = -(0.35 + rng() * 0.55) * maxDelta;
   } else if (preferClimb) {
-    dy = (0.2 + rng() * 0.8) * maxDelta;
+    dy = (0.25 + rng() * 0.75) * maxDelta;
   } else {
     dy = (rng() * 2 - 1) * maxDelta;
   }
@@ -1072,6 +1415,10 @@ class ChunkBuilder {
   readonly bouncePads: ChunkBouncePad[] = [];
   readonly ferries: ChunkMovingFerry[] = [];
   readonly pendulums: ChunkPendulum[] = [];
+  readonly barrels: ChunkRollingBarrel[] = [];
+  readonly rollingLogs: ChunkRollingLog[] = [];
+  readonly hoops: ChunkCircusHoop[] = [];
+  readonly powerUps: ChunkPowerUp[] = [];
   readonly flames: ChunkAnimatedFlame[] = [];
   readonly bulbs: ChunkTwinkleBulb[] = [];
   readonly spineSamples: SpineSample[] = [];
@@ -1081,6 +1428,7 @@ class ChunkBuilder {
   readonly joints: RAPIER.ImpulseJoint[] = [];
 
   milestone: ChunkMilestone | null = null;
+  landmark: ChunkLandmarkInfo | null = null;
   strikeWorldPos: Vec3 | null = null;
   minDeckY: number;
 
@@ -1144,6 +1492,8 @@ class ChunkBuilder {
     isGapLanding?: boolean;
     initiallyVisited?: boolean;
     isSafeRecovery?: boolean;
+    surfaceMaterial?: THREE.Material;
+    isBankedTrack?: boolean;
   }): THREE.Group {
     const thickness = opts.thickness ?? DECK_THICKNESS;
     const yaw = opts.yaw ?? 0;
@@ -1160,7 +1510,7 @@ class ChunkBuilder {
     deckGroup.quaternion.copy(q);
 
     const slabGeo = this.trackGeo(createTiledBoxGeometry(opts.width, thickness, opts.length));
-    const slabMesh = new THREE.Mesh(slabGeo, this.pool.woodMat);
+    const slabMesh = new THREE.Mesh(slabGeo, opts.surfaceMaterial ?? this.pool.woodMat);
     slabMesh.castShadow = true;
     slabMesh.receiveShadow = true;
     deckGroup.add(slabMesh);
@@ -1266,6 +1616,7 @@ class ChunkBuilder {
         isGapLanding: opts.isGapLanding ?? false,
         visited: opts.initiallyVisited ?? false,
         isSafeRecovery: opts.isSafeRecovery ?? true,
+        isBankedTrack: opts.isBankedTrack ?? false,
       });
     }
 
@@ -2488,6 +2839,641 @@ class ChunkBuilder {
       phase,
     });
   }
+
+  addBankedDeckSegment(opts: {
+    centerX: number;
+    topY: number;
+    centerZ: number;
+    width: number;
+    length: number;
+    yaw: number;
+    pitch?: number;
+    roll: number;
+    thickness?: number;
+    outerGuardSide: -1 | 0 | 1;
+    guardColor: TrimVariant;
+    innerGuardColor?: TrimVariant;
+    addTrestle?: boolean;
+    startDist: number;
+    endDist: number;
+  }): void {
+    const thickness = opts.thickness ?? 0.62;
+    const pitch = opts.pitch ?? 0;
+    const q = quatFromEulerYXZ(pitch, opts.yaw, opts.roll);
+    const upNormal = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+    const center = new THREE.Vector3(opts.centerX, opts.topY, opts.centerZ).addScaledVector(
+      upNormal,
+      -thickness * 0.5,
+    );
+
+    if (opts.topY < this.minDeckY) {
+      this.minDeckY = opts.topY;
+    }
+
+    const segGroup = new THREE.Group();
+    segGroup.position.copy(center);
+    segGroup.quaternion.copy(q);
+
+    const slabGeo = this.trackGeo(
+      createTiledBoxGeometry(opts.width, thickness, opts.length, WOOD_TILE_U, WOOD_TILE_V),
+    );
+    const slabMesh = new THREE.Mesh(slabGeo, this.pool.woodMat);
+    slabMesh.castShadow = true;
+    slabMesh.receiveShadow = true;
+    segGroup.add(slabMesh);
+
+    // Under-deck dark timber cross-tie beam
+    const tieGeo = this.trackGeo(
+      createTiledBoxGeometry(opts.width + 0.35, 0.24, 0.34, 2.0, 2.0),
+    );
+    const tie = new THREE.Mesh(tieGeo, this.pool.darkTimberMat);
+    tie.position.set(0, -thickness * 0.5 - 0.12, 0);
+    tie.castShadow = true;
+    segGroup.add(tie);
+
+    // Colorful guard rails along outer berm (with forgiving bumper collider) + low inner curb
+    const outerMat = this.pool.getTrimMat(opts.guardColor) ?? this.pool.trimYellowMat;
+    const innerMat =
+      this.pool.getTrimMat(opts.innerGuardColor ?? 'blue') ?? this.pool.trimBlueMat;
+
+    if (opts.outerGuardSide !== 0) {
+      const side = opts.outerGuardSide;
+      const railX = side * (opts.width * 0.5 - 0.14);
+      const railH = 0.62;
+      const railGeo = this.trackGeo(
+        createTiledBoxGeometry(0.18, railH, opts.length, TRIM_TILE, TRIM_TILE),
+      );
+      const railMesh = new THREE.Mesh(railGeo, outerMat);
+      railMesh.position.set(railX, thickness * 0.5 + railH * 0.5 - 0.04, 0);
+      railMesh.castShadow = true;
+      railMesh.receiveShadow = true;
+      segGroup.add(railMesh);
+
+      // Guard rail vertical support posts
+      const postGeo = this.trackGeo(createTiledBoxGeometry(0.16, railH + 0.22, 0.16, 1.0, 1.0));
+      for (const pz of [-opts.length * 0.34, opts.length * 0.34]) {
+        const post = new THREE.Mesh(postGeo, this.pool.darkTimberMat);
+        post.position.set(side * (opts.width * 0.5 + 0.02), thickness * 0.5 + railH * 0.4, pz);
+        post.castShadow = true;
+        segGroup.add(post);
+      }
+
+      // Outer guard rail static collider
+      const railWorldPos = new THREE.Vector3(
+        railX,
+        thickness * 0.5 + railH * 0.5 - 0.04,
+        0,
+      )
+        .applyQuaternion(q)
+        .add(center);
+      this.colliders.push(
+        this.physics.addStaticBox(
+          { x: railWorldPos.x, y: railWorldPos.y, z: railWorldPos.z },
+          { x: 0.12, y: railH * 0.5, z: opts.length * 0.5 },
+          toQuat(q),
+          0.3,
+        ),
+      );
+
+      // Low decorative inner curb rail on the inside of the turn
+      const innerX = -side * (opts.width * 0.5 - 0.08);
+      const curbGeo = this.trackGeo(
+        createTiledBoxGeometry(0.15, 0.24, opts.length, TRIM_TILE, TRIM_TILE),
+      );
+      const curb = new THREE.Mesh(curbGeo, innerMat);
+      curb.position.set(innerX, thickness * 0.5 + 0.06, 0);
+      curb.castShadow = true;
+      segGroup.add(curb);
+    }
+
+    // Timber trestle truss legs descending beneath the roller-coaster track
+    if (opts.addTrestle) {
+      const trestleH = 4.2;
+      const legGeo = this.trackGeo(createTiledBoxGeometry(0.28, trestleH, 0.28, 1.2, 2.2));
+      const legLat = opts.width * 0.42;
+      for (const sx of [-1, 1]) {
+        const leg = new THREE.Mesh(legGeo, this.pool.darkTimberMat);
+        leg.position.set(sx * legLat, -thickness * 0.5 - trestleH * 0.5, 0);
+        leg.rotation.z = sx * -0.14;
+        leg.castShadow = true;
+        segGroup.add(leg);
+      }
+
+      // Cross-brace timber X-beams
+      const braceSpan = Math.hypot(legLat * 2, trestleH * 0.58);
+      const braceGeo = this.trackGeo(createTiledBoxGeometry(braceSpan, 0.18, 0.18, 2.0, 1.0));
+      const braceAngle = Math.atan2(trestleH * 0.58, legLat * 2);
+      for (const sx of [-1, 1]) {
+        const brace = new THREE.Mesh(braceGeo, this.pool.darkTimberMat);
+        brace.position.set(0, -thickness * 0.5 - trestleH * 0.42, 0);
+        brace.rotation.z = sx * braceAngle;
+        segGroup.add(brace);
+      }
+    }
+
+    this.group.add(segGroup);
+
+    // Solid deck collider
+    this.colliders.push(
+      this.physics.addStaticBox(
+        { x: center.x, y: center.y, z: center.z },
+        { x: opts.width * 0.5, y: thickness * 0.5, z: opts.length * 0.5 },
+        toQuat(q),
+        1.14,
+      ),
+    );
+
+    this.stepZones.push({
+      id: this.allocators.nextStepId(),
+      segmentIndex: this.segmentIndex,
+      centerX: opts.centerX,
+      centerZ: opts.centerZ,
+      yaw: opts.yaw,
+      halfWidth: opts.width * 0.5,
+      halfLength: opts.length * 0.5,
+      startTopY: opts.topY,
+      endTopY: opts.topY,
+      minTopY: opts.topY - 1.1,
+      maxTopY: opts.topY + 1.1,
+      startDist: opts.startDist,
+      endDist: opts.endDist,
+      isGapLanding: false,
+      visited: false,
+      isSafeRecovery: true,
+      isBankedTrack: true,
+    });
+  }
+
+  addRollingBarrel(opts: {
+    path: BarrelPathPoint[];
+    variant: 'barrel' | 'rollingPin';
+    speed?: number;
+    phase?: number;
+  }): void {
+    if (opts.path.length < 2) return;
+    const id = this.allocators.nextBarrelId();
+    const isPin = opts.variant === 'rollingPin';
+    const radius = isPin ? 0.36 : 0.42;
+    const halfWidth = isPin ? 1.05 : 0.62;
+    const speed = opts.speed ?? 0.16;
+    const phase = opts.phase ?? 0;
+
+    let totalLength = 0;
+    for (let i = 0; i < opts.path.length - 1; i++) {
+      const a = opts.path[i];
+      const b = opts.path[i + 1];
+      totalLength += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    }
+    totalLength = Math.max(1, totalLength);
+
+    const p0 = opts.path[0];
+    const startPos: Vec3 = { x: p0.x, y: p0.y + radius, z: p0.z };
+    // Rapier cylinder axis is local Y -> rotate Z by 90 deg so axle aligns with local X (perpendicular to travel)
+    const initQ = quatFromEulerYXZ(0, p0.yaw, Math.PI * 0.5);
+
+    const { body, collider } = this.physics.addKinematicCylinder(
+      startPos,
+      halfWidth,
+      radius,
+      toQuat(initQ),
+      0.35,
+    );
+    this.rigidBodies.push(body);
+    this.colliders.push(collider);
+
+    const barrelGroup = new THREE.Group();
+    barrelGroup.position.set(startPos.x, startPos.y, startPos.z);
+
+    if (isPin) {
+      const bodyMesh = new THREE.Mesh(this.pool.rollingPinBodyGeo, this.pool.woodMat);
+      bodyMesh.castShadow = true;
+      bodyMesh.receiveShadow = true;
+      barrelGroup.add(bodyMesh);
+
+      for (const sx of [-1, 1]) {
+        const handle = new THREE.Mesh(
+          this.pool.rollingPinHandleGeo,
+          this.pool.rollingPinHandleMat,
+        );
+        handle.position.x = sx * 1.24;
+        handle.castShadow = true;
+        barrelGroup.add(handle);
+      }
+    } else {
+      const bodyMesh = new THREE.Mesh(this.pool.barrelBodyGeo, this.pool.barrelWoodMat);
+      bodyMesh.castShadow = true;
+      bodyMesh.receiveShadow = true;
+      barrelGroup.add(bodyMesh);
+
+      for (const bx of [-0.44, 0, 0.44]) {
+        const band = new THREE.Mesh(this.pool.barrelBandGeo, this.pool.barrelBandMat);
+        band.position.x = bx;
+        band.castShadow = true;
+        barrelGroup.add(band);
+      }
+    }
+
+    this.group.add(barrelGroup);
+
+    this.barrels.push({
+      id,
+      body,
+      mesh: barrelGroup,
+      path: opts.path,
+      radius,
+      speed,
+      phase,
+      totalLength,
+      currentPos: { ...startPos },
+      currentYaw: p0.yaw,
+      dodged: false,
+    });
+  }
+
+  addRollingLog(opts: {
+    center: Vec3;
+    width: number;
+    radius: number;
+    yaw: number;
+    spinSpeed: number;
+    phase: number;
+    startDist: number;
+    endDist: number;
+    isGapLanding?: boolean;
+  }): void {
+    const qYaw = quatFromEulerYXZ(0, opts.yaw);
+    const qCyl = new THREE.Quaternion()
+      .copy(qYaw)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI * 0.5));
+
+    const { body, collider } = this.physics.addKinematicCylinder(
+      opts.center,
+      opts.width * 0.5,
+      opts.radius,
+      toQuat(qCyl),
+      0.78,
+    );
+    this.rigidBodies.push(body);
+    this.colliders.push(collider);
+
+    // Spinning visual log group oriented with track yaw; inner cylinder spins around local X!
+    const logGroup = new THREE.Group();
+    logGroup.position.set(opts.center.x, opts.center.y, opts.center.z);
+    logGroup.quaternion.copy(qYaw);
+
+    const cylGeo = this.trackGeo(
+      new THREE.CylinderGeometry(opts.radius, opts.radius, opts.width, 20),
+    );
+    cylGeo.rotateZ(Math.PI * 0.5);
+    const cylMesh = new THREE.Mesh(cylGeo, this.pool.logWoodMat);
+    cylMesh.castShadow = true;
+    cylMesh.receiveShadow = true;
+    logGroup.add(cylMesh);
+
+    // Raised longitudinal wooden slat ribs so rotation is super readable at a glance!
+    const ribGeo = this.trackGeo(
+      createTiledBoxGeometry(opts.width - 0.14, 0.08, 0.12, 2.0, 1.0),
+    );
+    for (let i = 0; i < 6; i++) {
+      const ang = (i * Math.PI * 2) / 6;
+      const rib = new THREE.Mesh(
+        ribGeo,
+        i % 2 === 0 ? this.pool.darkTimberMat : this.pool.trimYellowMat,
+      );
+      rib.position.set(0, Math.cos(ang) * (opts.radius - 0.01), Math.sin(ang) * (opts.radius - 0.01));
+      rib.rotation.x = ang;
+      logGroup.add(rib);
+    }
+
+    // Brass end-cap rings and spinning axle hubs
+    for (const sx of [-1, 1]) {
+      const capRing = new THREE.Mesh(this.pool.logCapRingGeo, this.pool.brassMat);
+      capRing.position.x = sx * (opts.width * 0.5 - 0.04);
+      logGroup.add(capRing);
+
+      const hub = new THREE.Mesh(this.pool.logAxleHubGeo, this.pool.ironMat);
+      hub.position.x = sx * (opts.width * 0.5 + 0.12);
+      logGroup.add(hub);
+    }
+
+    this.group.add(logGroup);
+
+    // Stationary timber bearing cradles flanking the spinning log
+    const cradleGroup = new THREE.Group();
+    cradleGroup.position.set(opts.center.x, opts.center.y, opts.center.z);
+    cradleGroup.quaternion.copy(qYaw);
+
+    const bracketGeo = this.trackGeo(createTiledBoxGeometry(0.28, 1.35, 0.72, 1.2, 1.2));
+    for (const sx of [-1, 1]) {
+      const bracket = new THREE.Mesh(bracketGeo, this.pool.darkTimberMat);
+      bracket.position.set(sx * (opts.width * 0.5 + 0.28), -0.32, 0);
+      bracket.castShadow = true;
+      cradleGroup.add(bracket);
+    }
+    this.group.add(cradleGroup);
+
+    const topY = opts.center.y + opts.radius;
+    if (topY - 0.6 < this.minDeckY) {
+      this.minDeckY = topY - 0.6;
+    }
+
+    this.stepZones.push({
+      id: this.allocators.nextStepId(),
+      segmentIndex: this.segmentIndex,
+      centerX: opts.center.x,
+      centerZ: opts.center.z,
+      yaw: opts.yaw,
+      halfWidth: opts.width * 0.5,
+      halfLength: opts.radius + 0.35,
+      startTopY: topY,
+      endTopY: topY,
+      minTopY: topY - 0.55,
+      maxTopY: topY + 0.55,
+      startDist: opts.startDist,
+      endDist: opts.endDist,
+      isGapLanding: opts.isGapLanding ?? false,
+      visited: false,
+      isSafeRecovery: false,
+    });
+
+    this.rollingLogs.push({
+      body,
+      mesh: logGroup,
+      center: { ...opts.center },
+      yaw: opts.yaw,
+      spinSpeed: opts.spinSpeed,
+      phase: opts.phase,
+    });
+  }
+
+  addCircusHoop(opts: { center: Vec3; yaw: number; roll?: number }): void {
+    const id = this.allocators.nextHoopId();
+    const root = new THREE.Group();
+    root.position.set(opts.center.x, opts.center.y, opts.center.z);
+    root.rotation.set(0, opts.yaw, opts.roll ?? 0, 'YXZ');
+
+    const ringMesh = new THREE.Mesh(this.pool.hoopTorusGeo, this.pool.hoopGoldMat);
+    ringMesh.castShadow = true;
+    root.add(ringMesh);
+
+    const haloMesh = new THREE.Mesh(this.pool.hoopHaloGeo, this.pool.hoopHaloMat);
+    root.add(haloMesh);
+
+    const base = new THREE.Mesh(this.pool.hoopBaseGeo, this.pool.brassMat);
+    base.position.y = -2.02;
+    base.castShadow = true;
+    root.add(base);
+
+    this.group.add(root);
+
+    this.hoops.push({
+      id,
+      center: { ...opts.center },
+      root,
+      ringMesh,
+      haloMesh,
+      cleared: false,
+      clearAnim: 0,
+      phase: id * 1.13,
+    });
+  }
+
+  addPowerUpPickup(pos: Vec3, kind: PowerUpKind): void {
+    const id = this.allocators.nextPowerUpId();
+    const root = new THREE.Group();
+    root.position.set(pos.x, pos.y, pos.z);
+
+    let auraMat: THREE.Material;
+
+    if (kind === 'umbrella') {
+      auraMat = this.pool.powerUpUmbrellaAuraMat;
+      const holder = new THREE.Group();
+      holder.rotation.z = -0.22;
+
+      const stem = new THREE.Mesh(this.pool.umbrellaStemGeo, this.pool.postWoodMat);
+      stem.position.y = -0.04;
+      stem.castShadow = true;
+      holder.add(stem);
+
+      const canopy = new THREE.Mesh(this.pool.umbrellaCanopyGeo, this.pool.stripeRedWhiteMat);
+      canopy.position.y = 0.34;
+      canopy.castShadow = true;
+      holder.add(canopy);
+
+      const tip = new THREE.Mesh(this.pool.umbrellaTipGeo, this.pool.brassMat);
+      tip.position.y = 0.52;
+      holder.add(tip);
+
+      root.add(holder);
+    } else if (kind === 'magnet') {
+      auraMat = this.pool.powerUpMagnetAuraMat;
+      const holder = new THREE.Group();
+      holder.rotation.z = 0.14;
+
+      const arc = new THREE.Mesh(this.pool.magnetArcGeo, this.pool.powerUpMagnetRedMat);
+      arc.position.y = 0.08;
+      arc.castShadow = true;
+      holder.add(arc);
+
+      for (const sx of [-0.3, 0.3]) {
+        const leg = new THREE.Mesh(this.pool.magnetLegGeo, this.pool.powerUpMagnetRedMat);
+        leg.position.set(sx, -0.05, 0);
+        leg.castShadow = true;
+        holder.add(leg);
+
+        const tip = new THREE.Mesh(this.pool.magnetTipGeo, this.pool.powerUpMagnetTipMat);
+        tip.position.set(sx, -0.23, 0);
+        tip.castShadow = true;
+        holder.add(tip);
+      }
+
+      root.add(holder);
+    } else {
+      auraMat = this.pool.powerUpMegaAuraMat;
+      const holder = new THREE.Group();
+      holder.rotation.z = 0.1;
+
+      const gouda = new THREE.Mesh(this.pool.megaGoudaGeo, [
+        this.pool.powerUpMegaWaxMat,
+        this.pool.cheeseGoldMat,
+        this.pool.cheeseGoldMat,
+      ]);
+      gouda.castShadow = true;
+      holder.add(gouda);
+
+      // Tiny golden crown perched atop the mini Gouda!
+      const band = new THREE.Mesh(this.pool.megaCrownBandGeo, this.pool.hoopGoldMat);
+      band.position.y = 0.44;
+      holder.add(band);
+
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2;
+        const spike = new THREE.Mesh(this.pool.megaCrownSpikeGeo, this.pool.hoopGoldMat);
+        spike.position.set(Math.cos(ang) * 0.14, 0.55, Math.sin(ang) * 0.14);
+        holder.add(spike);
+      }
+
+      root.add(holder);
+    }
+
+    const auraRing = new THREE.Mesh(this.pool.powerUpAuraRingGeo, auraMat);
+    auraRing.rotation.x = Math.PI * 0.5;
+    auraRing.position.y = -0.34;
+    root.add(auraRing);
+
+    this.group.add(root);
+
+    this.powerUps.push({
+      id,
+      kind,
+      position: { ...pos },
+      root,
+      auraRing,
+      baseY: pos.y,
+      phase: id * 1.37,
+      collected: false,
+      popping: false,
+      popProgress: 0,
+    });
+  }
+
+  addStripedBellArch(deckCenter: Vec3, deckWidth: number, yaw: number): void {
+    const archHeight = 5.1;
+    const pillarLat = deckWidth * 0.5 - 0.38;
+    const leftBase = framePoint(deckCenter.x, deckCenter.y, deckCenter.z, yaw, 0, -pillarLat);
+    const rightBase = framePoint(deckCenter.x, deckCenter.y, deckCenter.z, yaw, 0, pillarLat);
+
+    this.addStripedPillar(leftBase, archHeight, 0.3);
+    this.addStripedPillar(rightBase, archHeight, 0.3);
+
+    // Flaming torches flanking the arch base
+    this.addTorchPost(
+      framePoint(deckCenter.x, deckCenter.y, deckCenter.z, yaw, -0.75, -pillarLat),
+      1.75,
+    );
+    this.addTorchPost(
+      framePoint(deckCenter.x, deckCenter.y, deckCenter.z, yaw, -0.75, pillarLat),
+      1.75,
+    );
+
+    const beamGroup = new THREE.Group();
+    beamGroup.position.set(deckCenter.x, deckCenter.y + archHeight - 0.05, deckCenter.z);
+    beamGroup.rotation.y = yaw;
+
+    const beamSpan = pillarLat * 2 + 0.75;
+    const beamGeo = this.trackGeo(createTiledBoxGeometry(beamSpan, 0.44, 0.48, 1.5, 1.0));
+    const beamMesh = new THREE.Mesh(beamGeo, this.pool.stripeRedWhiteMat);
+    beamMesh.castShadow = true;
+    beamGroup.add(beamMesh);
+
+    // Decorative golden crest bell high above player clearance
+    const bell = new THREE.Mesh(this.pool.pendulumBellBodyGeo, this.pool.bellGoldMat);
+    bell.position.y = -0.68;
+    bell.scale.setScalar(1.25);
+    bell.castShadow = true;
+    beamGroup.add(bell);
+
+    const clapper = new THREE.Mesh(this.pool.pendulumBellClapperGeo, this.pool.brassMat);
+    clapper.position.y = -1.1;
+    beamGroup.add(clapper);
+
+    this.group.add(beamGroup);
+
+    this.addStringLights(
+      framePoint(deckCenter.x, deckCenter.y, deckCenter.z, yaw, 0, -pillarLat, archHeight - 0.25),
+      framePoint(deckCenter.x, deckCenter.y, deckCenter.z, yaw, 0, pillarLat, archHeight - 0.25),
+      0.55,
+      9,
+    );
+  }
+
+  addToastSliceRamp(opts: {
+    startTop: Vec3;
+    length: number;
+    width: number;
+    rise: number;
+    yaw: number;
+    startDist: number;
+    endDist: number;
+  }): void {
+    const endTop = framePoint(
+      opts.startTop.x,
+      opts.startTop.y,
+      opts.startTop.z,
+      opts.yaw,
+      opts.length,
+      0,
+      opts.rise,
+    );
+    const thickness = 0.34;
+    const slopeLen = Math.hypot(opts.length, opts.rise);
+    const pitch = Math.atan2(opts.rise, opts.length);
+    const q = quatFromEulerYXZ(pitch, opts.yaw);
+    const upNormal = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+    const midTop = new THREE.Vector3(
+      (opts.startTop.x + endTop.x) * 0.5,
+      (opts.startTop.y + endTop.y) * 0.5,
+      (opts.startTop.z + endTop.z) * 0.5,
+    );
+    const center = midTop.clone().addScaledVector(upNormal, -thickness * 0.5);
+
+    const g = new THREE.Group();
+    g.position.copy(center);
+    g.quaternion.copy(q);
+
+    // Golden-brown crust outer frame
+    const crustGeo = this.trackGeo(new THREE.BoxGeometry(opts.width, thickness, slopeLen));
+    const crust = new THREE.Mesh(crustGeo, this.pool.toastCrustMat);
+    crust.castShadow = true;
+    crust.receiveShadow = true;
+    g.add(crust);
+
+    // Warm golden-toasted bread crumb top slab
+    const crumbGeo = this.trackGeo(
+      new THREE.BoxGeometry(opts.width - 0.32, 0.06, slopeLen - 0.32),
+    );
+    const crumb = new THREE.Mesh(crumbGeo, this.pool.toastCrumbMat);
+    crumb.position.y = thickness * 0.5 + 0.01;
+    crumb.receiveShadow = true;
+    g.add(crumb);
+
+    // Melted butter pat accent right in the middle of the toast slice
+    const patGeo = this.trackGeo(new THREE.BoxGeometry(0.68, 0.05, 0.68));
+    const pat = new THREE.Mesh(patGeo, this.pool.butterSlabMat);
+    pat.position.y = thickness * 0.5 + 0.035;
+    pat.rotation.y = 0.35;
+    g.add(pat);
+
+    this.group.add(g);
+
+    this.colliders.push(
+      this.physics.addStaticBox(
+        { x: center.x, y: center.y, z: center.z },
+        { x: opts.width * 0.5, y: thickness * 0.5, z: slopeLen * 0.5 },
+        toQuat(q),
+        1.15,
+      ),
+    );
+
+    this.stepZones.push({
+      id: this.allocators.nextStepId(),
+      segmentIndex: this.segmentIndex,
+      centerX: midTop.x,
+      centerZ: midTop.z,
+      yaw: opts.yaw,
+      halfWidth: opts.width * 0.5,
+      halfLength: opts.length * 0.5,
+      startTopY: opts.startTop.y,
+      endTopY: endTop.y,
+      minTopY: opts.startTop.y,
+      maxTopY: endTop.y,
+      startDist: opts.startDist,
+      endDist: opts.endDist,
+      isGapLanding: false,
+      visited: false,
+      isSafeRecovery: false,
+    });
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -2902,7 +3888,7 @@ function buildGentleRampClimb(
   // Ramp 1: smooth climb (or descent if near elevation ceiling)
   const rampLen = 11.5 + rng() * 3.0;
   const maxRise = seg <= 4 ? 1.45 : lerp(1.9, 2.9, diff); // ~7 deg in Tier 1, up to ~12.5 deg in Tier 5
-  const crestY = pickElevationTarget(cur.y, maxRise, rng, cur.y < 14);
+  const crestY = pickElevationTarget(cur.y, maxRise, rng, cur.y < 28);
   const rampEnd = framePoint(cur.x, crestY, cur.z, cur.yaw, rampLen, 0);
   const distRampEnd = cur.distance + rampLen;
 
@@ -3794,11 +4780,1052 @@ function buildCloudFerry(
 }
 
 // -----------------------------------------------------------------------------
+// 6th-Addition Procedural Archetypes: EscalatingRamps, BankedTrack, RollingLogs
+// -----------------------------------------------------------------------------
+
+function buildEscalatingRamps(
+  b: ChunkBuilder,
+  entryCursor: ChunkCursor,
+  tierInfo: DifficultyTierInfo,
+): ChunkCursor {
+  const diff = tierInfo.difficulty;
+  const deckW = clamp(lerp(6.4, 5.4, diff), 5.2, 6.6);
+
+  let cur = buildEntryDeckWithMilestone(b, entryCursor, tierInfo, deckW, 5.0, 'yellow', 'blue', true);
+
+  // If very close to the 44m elevation ceiling, glide gently downward first so all 3 ramps strictly climb!
+  if (cur.y > MAX_ELEV_Y - 6.6) {
+    const dipLen = 15.0;
+    const dipY = Math.max(MIN_ELEV_Y, cur.y - 3.4);
+    const dipEnd = framePoint(cur.x, dipY, cur.z, cur.yaw, dipLen, 0);
+    const distDip = cur.distance + dipLen;
+    b.addRamp({
+      startTop: { x: cur.x, y: cur.y, z: cur.z },
+      endTop: dipEnd,
+      width: deckW,
+      thickness: 0.54,
+      sideTrim: 'blue',
+      startDist: cur.distance,
+      endDist: distDip,
+    });
+    b.addSpineLine(cur, dipEnd, cur.yaw, cur.distance, distDip);
+    cur = { x: dipEnd.x, y: dipY, z: dipEnd.z, yaw: cur.yaw, distance: distDip };
+  }
+
+  // --- Stage 1: +1.2m landing deck ---
+  const r1Len = 4.6;
+  const r1Rise = 0.95;
+  const r1End = framePoint(cur.x, cur.y + r1Rise, cur.z, cur.yaw, r1Len, 0);
+  const d1RampEnd = cur.distance + r1Len;
+  b.addRamp({
+    startTop: { x: cur.x, y: cur.y, z: cur.z },
+    endTop: r1End,
+    width: deckW - 0.3,
+    thickness: 0.52,
+    sideTrim: 'yellow',
+    startDist: cur.distance,
+    endDist: d1RampEnd,
+  });
+
+  const gap1 = 1.75;
+  const land1Y = clamp(cur.y + 1.2, MIN_ELEV_Y, MAX_ELEV_Y);
+  const land1Len = 6.6;
+  const land1Center = framePoint(r1End.x, land1Y, r1End.z, cur.yaw, gap1 + land1Len * 0.5, 0);
+  const land1End = framePoint(r1End.x, land1Y, r1End.z, cur.yaw, gap1 + land1Len, 0);
+  const d1End = d1RampEnd + gap1 + land1Len;
+
+  b.addCheeseWedge(framePoint(r1End.x, land1Y, r1End.z, cur.yaw, gap1 * 0.35, 0, 1.45));
+  b.addCheeseWedge(framePoint(r1End.x, land1Y, r1End.z, cur.yaw, gap1 * 0.78, 0, 1.65));
+
+  b.addDeck({
+    centerX: land1Center.x,
+    topY: land1Y,
+    centerZ: land1Center.z,
+    width: deckW,
+    length: land1Len,
+    yaw: cur.yaw,
+    frontTrim: 'blue',
+    sideTrim: 'yellow',
+    backTrim: 'yellow',
+    startDist: d1RampEnd + gap1,
+    endDist: d1End,
+    isGapLanding: true,
+  });
+  b.addSpineLine(cur, land1End, cur.yaw, cur.distance, d1End);
+
+  const lat1 = deckW * 0.5 - 0.36;
+  b.addTorchPost(framePoint(r1End.x, land1Y, r1End.z, cur.yaw, gap1 + 0.5, -lat1), 1.55);
+  b.addTorchPost(framePoint(r1End.x, land1Y, r1End.z, cur.yaw, gap1 + 0.5, lat1), 1.55);
+
+  cur = { x: land1End.x, y: land1Y, z: land1End.z, yaw: cur.yaw, distance: d1End };
+
+  // --- Stage 2: +2.0m higher landing deck ---
+  const r2Len = 6.2;
+  const r2Rise = 1.38;
+  const r2End = framePoint(cur.x, cur.y + r2Rise, cur.z, cur.yaw, r2Len, 0);
+  const d2RampEnd = cur.distance + r2Len;
+  b.addRamp({
+    startTop: { x: cur.x, y: cur.y, z: cur.z },
+    endTop: r2End,
+    width: deckW - 0.35,
+    thickness: 0.52,
+    sideTrim: 'blue',
+    startDist: cur.distance,
+    endDist: d2RampEnd,
+  });
+
+  const gap2 = 2.05;
+  const land2Y = clamp(cur.y + 2.0, MIN_ELEV_Y, MAX_ELEV_Y);
+  const land2Len = 8.8;
+  const land2Start = framePoint(r2End.x, land2Y, r2End.z, cur.yaw, gap2, 0);
+  const land2Center = framePoint(r2End.x, land2Y, r2End.z, cur.yaw, gap2 + land2Len * 0.5, 0);
+  const land2End = framePoint(r2End.x, land2Y, r2End.z, cur.yaw, gap2 + land2Len, 0);
+  const d2End = d2RampEnd + gap2 + land2Len;
+
+  b.addCheeseWedge(framePoint(r2End.x, land2Y, r2End.z, cur.yaw, gap2 * 0.35, 0, 1.55));
+  b.addCheeseWedge(framePoint(r2End.x, land2Y, r2End.z, cur.yaw, gap2 * 0.8, 0, 1.75));
+
+  b.addDeck({
+    centerX: land2Center.x,
+    topY: land2Y,
+    centerZ: land2Center.z,
+    width: deckW,
+    length: land2Len,
+    yaw: cur.yaw,
+    frontTrim: 'red',
+    sideTrim: 'blue',
+    backTrim: 'blue',
+    startDist: d2RampEnd + gap2,
+    endDist: d2End,
+    isGapLanding: true,
+  });
+  b.addSpineLine(cur, land2End, cur.yaw, cur.distance, d2End);
+
+  // Built-in Butter Boost + Cracker Launch Pad at the base of the tallest jump!
+  b.addButterBoostPad({
+    center: framePoint(land2Start.x, land2Y, land2Start.z, cur.yaw, 2.7, 0),
+    yaw: cur.yaw,
+    width: 2.5,
+    length: 3.6,
+  });
+  b.addCrackerBouncePad({
+    center: framePoint(land2Start.x, land2Y, land2Start.z, cur.yaw, 7.1, 0),
+    yaw: cur.yaw,
+    impulse: 16.8,
+  });
+
+  cur = { x: land2End.x, y: land2Y, z: land2End.z, yaw: cur.yaw, distance: d2End };
+
+  // --- Stage 3: Tallest +2.8m Hero Launch Ramp + Sky Gap + Striped Torch/Bell Arch at Crest! ---
+  const r3Len = 3.2;
+  const r3Rise = 0.72;
+  const r3End = framePoint(cur.x, cur.y + r3Rise, cur.z, cur.yaw, r3Len, 0);
+  const d3RampEnd = cur.distance + r3Len;
+  b.addRamp({
+    startTop: { x: cur.x, y: cur.y, z: cur.z },
+    endTop: r3End,
+    width: deckW - 0.35,
+    thickness: 0.52,
+    sideTrim: 'red',
+    startDist: cur.distance,
+    endDist: d3RampEnd,
+  });
+
+  const gap3 = 3.9;
+  const crestY = clamp(cur.y + 2.8, MIN_ELEV_Y, MAX_ELEV_Y);
+  const crestW = Math.max(deckW + 0.4, 6.2);
+  const crestLen = 9.4;
+  const crestStart = framePoint(r3End.x, crestY, r3End.z, cur.yaw, gap3, 0);
+  const crestCenter = framePoint(r3End.x, crestY, r3End.z, cur.yaw, gap3 + crestLen * 0.5, 0);
+  const crestEnd = framePoint(r3End.x, crestY, r3End.z, cur.yaw, gap3 + crestLen, 0);
+  const d3End = d3RampEnd + gap3 + crestLen;
+
+  // Soaring 3-wedge golden cheese jump arc leading straight through the crest arch
+  b.addCheeseWedge(framePoint(cur.x, cur.y, cur.z, cur.yaw, r3Len * 0.65, 0, 2.9));
+  b.addCheeseWedge(framePoint(r3End.x, crestY, r3End.z, cur.yaw, gap3 * 0.42, 0, 2.3));
+  b.addCheeseWedge(framePoint(r3End.x, crestY, r3End.z, cur.yaw, gap3 * 0.88, 0, 1.55));
+
+  b.addDeck({
+    centerX: crestCenter.x,
+    topY: crestY,
+    centerZ: crestCenter.z,
+    width: crestW,
+    length: crestLen,
+    yaw: cur.yaw,
+    frontTrim: 'yellow',
+    sideTrim: 'red',
+    backTrim: 'red',
+    startDist: d3RampEnd + gap3,
+    endDist: d3End,
+    isGapLanding: true,
+  });
+  b.addSpineLine(cur, crestEnd, cur.yaw, cur.distance, d3End);
+
+  // Striped torch/bell arch celebrating the crest!
+  const archPos = framePoint(crestStart.x, crestY, crestStart.z, cur.yaw, 4.6, 0);
+  b.addStripedBellArch(archPos, crestW, cur.yaw);
+  b.addCheeseWedge(framePoint(crestStart.x, crestY, crestStart.z, cur.yaw, 6.2, 0, 1.15));
+
+  return {
+    x: crestEnd.x,
+    y: crestY,
+    z: crestEnd.z,
+    yaw: cur.yaw,
+    distance: d3End,
+  };
+}
+
+function buildBankedTrack(
+  b: ChunkBuilder,
+  entryCursor: ChunkCursor,
+  tierInfo: DifficultyTierInfo,
+  rng: () => number,
+): ChunkCursor {
+  const diff = tierInfo.difficulty;
+  const trackW = clamp(lerp(6.8, 6.0, diff), 5.8, 7.0);
+
+  let cur = buildEntryDeckWithMilestone(b, entryCursor, tierInfo, trackW, 5.0, 'yellow', 'blue', true);
+
+  // Choose sweep direction staying comfortably inside global +-52 deg yaw clamp
+  const desiredSweep = (28 + rng() * 10) * (Math.PI / 180); // 28..38 deg
+  let turnSign: -1 | 1;
+  if (cur.yaw > 0.14) {
+    turnSign = -1;
+  } else if (cur.yaw < -0.14) {
+    turnSign = 1;
+  } else {
+    turnSign = rng() < 0.5 ? 1 : -1;
+  }
+  const targetYaw = clamp(cur.yaw + turnSign * desiredSweep, -MAX_YAW_RAD, MAX_YAW_RAD);
+  const actualSweep = targetYaw - cur.yaw;
+  const effectiveSign: -1 | 1 = actualSweep >= 0 ? 1 : -1;
+
+  const segCount = 10;
+  const stepLen = 3.1;
+  const slabLen = 3.85; // generous overlap on sweeping curve so corners never gap
+  const peakBankRad = (9.5 + rng() * 4.0) * (Math.PI / 180); // 9.5..13.5 deg inward
+  const guardPalette: readonly TrimVariant[] = ['yellow', 'blue', 'red'];
+
+  // Slight inclined downhill drop so rolling barrels visibly accelerate down the wooden track!
+  const totalDrop = cur.y >= 2.6 ? -1.8 : 0.0;
+  const barrelPathLeft: BarrelPathPoint[] = [];
+  const barrelPathRight: BarrelPathPoint[] = [];
+
+  for (let i = 0; i < segCount; i++) {
+    const t0 = i / segCount;
+    const tMid = (i + 0.5) / segCount;
+    const t1 = (i + 1) / segCount;
+    const segYaw = cur.yaw + actualSweep * tMid;
+    const bankRoll = effectiveSign * peakBankRad * Math.sin(tMid * Math.PI);
+    const y0 = cur.y + totalDrop * t0;
+    const y1 = cur.y + totalDrop * t1;
+    const yMid = (y0 + y1) * 0.5 - 0.004 * (i % 2);
+    const pitch = Math.atan2(y1 - y0, stepLen);
+
+    const segStart = { x: cur.x, y: y0, z: cur.z };
+    const segCenter = framePoint(cur.x, yMid, cur.z, segYaw, stepLen * 0.5, 0);
+    const segEnd = framePoint(cur.x, y1, cur.z, segYaw, stepLen, 0);
+    const segEndDist = cur.distance + stepLen;
+
+    b.addBankedDeckSegment({
+      centerX: segCenter.x,
+      topY: yMid,
+      centerZ: segCenter.z,
+      width: trackW,
+      length: slabLen,
+      yaw: segYaw,
+      pitch,
+      roll: bankRoll,
+      outerGuardSide: effectiveSign,
+      guardColor: guardPalette[i % guardPalette.length],
+      innerGuardColor: guardPalette[(i + 1) % guardPalette.length],
+      addTrestle: i % 2 === 0,
+      startDist: cur.distance,
+      endDist: segEndDist,
+    });
+    b.addSpineLine(segStart, segEnd, segYaw, cur.distance, segEndDist);
+
+    // Record tilted lane waypoints for rolling barrels (respecting bank elevation!)
+    const laneLat = 1.45;
+    const leftLift = -laneLat * Math.sin(bankRoll);
+    const rightLift = laneLat * Math.sin(bankRoll);
+    const ptL = framePoint(segCenter.x, yMid + leftLift, segCenter.z, segYaw, 0, -laneLat);
+    const ptR = framePoint(segCenter.x, yMid + rightLift, segCenter.z, segYaw, 0, laneLat);
+    barrelPathLeft.push({ x: ptL.x, y: ptL.y, z: ptL.z, yaw: segYaw, roll: bankRoll });
+    barrelPathRight.push({ x: ptR.x, y: ptR.y, z: ptR.z, yaw: segYaw, roll: bankRoll });
+
+    // Flowing racing-line cheese wedges along the sweeping banked curve
+    if (i === 2 || i === 5 || i === 8) {
+      const wedgeLat = effectiveSign * 0.65;
+      const wedgeLift = wedgeLat * Math.sin(bankRoll);
+      b.addCheeseWedge(
+        framePoint(segCenter.x, yMid + wedgeLift, segCenter.z, segYaw, 0, wedgeLat, 1.15),
+      );
+    }
+
+    cur = {
+      x: segEnd.x,
+      y: y1,
+      z: segEnd.z,
+      yaw: segYaw,
+      distance: segEndDist,
+    };
+  }
+
+  // Reverse paths so barrels roll rhythmically DOWN the track toward the player!
+  barrelPathLeft.reverse();
+  barrelPathRight.reverse();
+  const barrelSpeed = clamp(lerp(0.14, 0.19, diff), 0.13, 0.2);
+  b.addRollingBarrel({
+    path: barrelPathLeft,
+    variant: 'barrel',
+    speed: barrelSpeed,
+    phase: 0.08,
+  });
+  b.addRollingBarrel({
+    path: barrelPathRight,
+    variant: 'barrel',
+    speed: barrelSpeed,
+    phase: 0.58,
+  });
+
+  // Flat exit deck catching the banked curve seamlessly
+  const exitLen = 5.4;
+  const exitCenter = framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen * 0.5, 0);
+  const exitEnd = framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen, 0);
+  const distExitEnd = cur.distance + exitLen;
+
+  b.addDeck({
+    centerX: exitCenter.x,
+    topY: cur.y,
+    centerZ: exitCenter.z,
+    width: trackW,
+    length: exitLen,
+    yaw: targetYaw,
+    frontTrim: 'blue',
+    sideTrim: 'yellow',
+    startDist: cur.distance,
+    endDist: distExitEnd,
+  });
+  b.addSpineLine(cur, exitEnd, targetYaw, cur.distance, distExitEnd);
+
+  const eLat = trackW * 0.5 - 0.36;
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen - 0.45, -eLat), 1.55);
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen - 0.45, eLat), 1.55);
+
+  return {
+    x: exitEnd.x,
+    y: cur.y,
+    z: exitEnd.z,
+    yaw: targetYaw,
+    distance: distExitEnd,
+  };
+}
+
+function buildRollingLogs(
+  b: ChunkBuilder,
+  entryCursor: ChunkCursor,
+  tierInfo: DifficultyTierInfo,
+): ChunkCursor {
+  const diff = tierInfo.difficulty;
+  const deckW = clamp(lerp(5.8, 5.0, diff), 4.8, 6.0);
+
+  let cur = buildEntryDeckWithMilestone(b, entryCursor, tierInfo, deckW, 5.0, 'yellow', 'blue', true);
+
+  const logRadius = 0.72;
+  const logWidth = deckW;
+  const logCentersAlong = [1.05, 3.55, 6.05];
+  const spinMag = clamp(lerp(1.55, 2.25, diff), 1.5, 2.35);
+  const spinDirs = [1, -1, 1];
+  const gapSpan = 7.1;
+
+  // Decorative dark timber side stringers spanning under the 3 spinning rollers
+  const stringerMid = framePoint(cur.x, cur.y - 0.95, cur.z, cur.yaw, gapSpan * 0.5, 0);
+  const stringerGroup = new THREE.Group();
+  stringerGroup.position.set(stringerMid.x, stringerMid.y, stringerMid.z);
+  stringerGroup.rotation.y = cur.yaw;
+  const stringerGeo = b.trackGeo(createTiledBoxGeometry(0.28, 0.32, gapSpan + 0.8, 1.0, 2.2));
+  for (const sx of [-1, 1]) {
+    const beam = new THREE.Mesh(stringerGeo, b.pool.darkTimberMat);
+    beam.position.set(sx * (logWidth * 0.5 + 0.28), 0, 0);
+    beam.castShadow = true;
+    stringerGroup.add(beam);
+  }
+  b.group.add(stringerGroup);
+
+  for (let i = 0; i < logCentersAlong.length; i++) {
+    const along = logCentersAlong[i];
+    const center = framePoint(cur.x, cur.y - logRadius, cur.z, cur.yaw, along, 0);
+    b.addRollingLog({
+      center,
+      width: logWidth,
+      radius: logRadius,
+      yaw: cur.yaw,
+      spinSpeed: spinDirs[i] * spinMag,
+      phase: i * 1.05,
+      startDist: cur.distance + along - logRadius,
+      endDist: cur.distance + along + logRadius,
+      isGapLanding: i === 0,
+    });
+
+    // Hovering golden cheese wedge above each spinning log!
+    b.addCheeseWedge(framePoint(cur.x, cur.y, cur.z, cur.yaw, along, 0, 1.2));
+  }
+
+  const gapEnd = framePoint(cur.x, cur.y, cur.z, cur.yaw, gapSpan, 0);
+  const distGapEnd = cur.distance + gapSpan;
+  b.addSpineLine(cur, gapEnd, cur.yaw, cur.distance, distGapEnd);
+  cur = { x: gapEnd.x, y: cur.y, z: gapEnd.z, yaw: cur.yaw, distance: distGapEnd };
+
+  // Exit deck catching the far side of the 3rd rolling log
+  const exitLen = 5.6;
+  const exitCenter = framePoint(cur.x, cur.y, cur.z, cur.yaw, exitLen * 0.5, 0);
+  const exitEnd = framePoint(cur.x, cur.y, cur.z, cur.yaw, exitLen, 0);
+  const distExitEnd = cur.distance + exitLen;
+
+  b.addDeck({
+    centerX: exitCenter.x,
+    topY: cur.y,
+    centerZ: exitCenter.z,
+    width: deckW,
+    length: exitLen,
+    yaw: cur.yaw,
+    frontTrim: 'blue',
+    sideTrim: 'yellow',
+    backTrim: 'yellow',
+    startDist: cur.distance,
+    endDist: distExitEnd,
+  });
+  b.addSpineLine(cur, exitEnd, cur.yaw, cur.distance, distExitEnd);
+
+  const eLat = deckW * 0.5 - 0.36;
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, cur.yaw, 0.5, -eLat), 1.55);
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, cur.yaw, 0.5, eLat), 1.55);
+
+  return {
+    x: exitEnd.x,
+    y: cur.y,
+    z: exitEnd.z,
+    yaw: cur.yaw,
+    distance: distExitEnd,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// 500m Signature Landmark Set-Pieces: Circus, ButterHighway, Kitchen
+// -----------------------------------------------------------------------------
+
+function buildLandmarkCircus(
+  b: ChunkBuilder,
+  entryCursor: ChunkCursor,
+  tierInfo: DifficultyTierInfo,
+): ChunkCursor {
+  const trackW = 7.4;
+  const triggerPos = framePoint(
+    entryCursor.x,
+    entryCursor.y,
+    entryCursor.z,
+    entryCursor.yaw,
+    2.5,
+    0,
+  );
+  b.landmark = {
+    kind: 'circus',
+    name: 'Sky Circus Ring',
+    triggerPos,
+    entered: false,
+  };
+
+  let cur = buildEntryDeckWithMilestone(b, entryCursor, tierInfo, trackW, 5.6, 'red', 'yellow', true);
+
+  // Twin circus striped entrance pillars + festive string lights
+  const pLat = trackW * 0.5 - 0.42;
+  const pLeft = framePoint(entryCursor.x, entryCursor.y, entryCursor.z, cur.yaw, 4.4, -pLat);
+  const pRight = framePoint(entryCursor.x, entryCursor.y, entryCursor.z, cur.yaw, 4.4, pLat);
+  b.addStripedPillar(pLeft, 5.2, 0.34);
+  b.addStripedPillar(pRight, 5.2, 0.34);
+  b.addStringLights(
+    { x: pLeft.x, y: pLeft.y + 4.9, z: pLeft.z },
+    { x: pRight.x, y: pRight.y + 4.9, z: pRight.z },
+    0.75,
+    11,
+  );
+
+  // Sweeping wide banked circus curve with 5 glowing golden hoops + zigzag string lights
+  const turnSign: -1 | 1 = cur.yaw >= 0 ? -1 : 1;
+  const desiredSweep = (32 * Math.PI) / 180;
+  const targetYaw = clamp(cur.yaw + turnSign * desiredSweep, -MAX_YAW_RAD, MAX_YAW_RAD);
+  const actualSweep = targetYaw - cur.yaw;
+  const effectiveSign: -1 | 1 = actualSweep >= 0 ? 1 : -1;
+
+  const segCount = 10;
+  const stepLen = 3.5;
+  const slabLen = 4.25;
+  const peakBankRad = (10.5 * Math.PI) / 180;
+  const guardPalette: readonly TrimVariant[] = ['red', 'yellow', 'blue'];
+
+  let prevOuterTop: Vec3 | null = null;
+  let prevInnerTop: Vec3 | null = null;
+
+  for (let i = 0; i < segCount; i++) {
+    const tMid = (i + 0.5) / segCount;
+    const segYaw = cur.yaw + actualSweep * tMid;
+    const bankRoll = effectiveSign * peakBankRad * Math.sin(tMid * Math.PI);
+    const yMid = cur.y - 0.004 * (i % 2);
+
+    const segStart = { x: cur.x, y: cur.y, z: cur.z };
+    const segCenter = framePoint(cur.x, yMid, cur.z, segYaw, stepLen * 0.5, 0);
+    const segEnd = framePoint(cur.x, cur.y, cur.z, segYaw, stepLen, 0);
+    const segEndDist = cur.distance + stepLen;
+
+    b.addBankedDeckSegment({
+      centerX: segCenter.x,
+      topY: yMid,
+      centerZ: segCenter.z,
+      width: trackW,
+      length: slabLen,
+      yaw: segYaw,
+      roll: bankRoll,
+      outerGuardSide: effectiveSign,
+      guardColor: guardPalette[i % guardPalette.length],
+      innerGuardColor: guardPalette[(i + 2) % guardPalette.length],
+      addTrestle: i % 2 === 0,
+      startDist: cur.distance,
+      endDist: segEndDist,
+    });
+    b.addSpineLine(segStart, segEnd, segYaw, cur.distance, segEndDist);
+
+    // 5 glowing golden circus hoops placed at odd segments 1, 3, 5, 7, 9
+    if (i % 2 === 1) {
+      const hoopCenter: Vec3 = { x: segCenter.x, y: yMid + 1.55, z: segCenter.z };
+      b.addCircusHoop({ center: hoopCenter, yaw: segYaw, roll: bankRoll });
+      b.addCheeseWedge({ x: segCenter.x, y: yMid + 1.25, z: segCenter.z });
+    }
+
+    // Festive overhead string light poles zigzagging along the circus ring
+    if (i % 2 === 0) {
+      const outerLat = effectiveSign * (trackW * 0.5 - 0.35);
+      const innerLat = -outerLat;
+      const outerBase = framePoint(
+        segCenter.x,
+        yMid + outerLat * Math.sin(bankRoll),
+        segCenter.z,
+        segYaw,
+        0,
+        outerLat,
+      );
+      const innerBase = framePoint(
+        segCenter.x,
+        yMid + innerLat * Math.sin(bankRoll),
+        segCenter.z,
+        segYaw,
+        0,
+        innerLat,
+      );
+      b.addTorchPost(outerBase, 2.2);
+      const outerTop = { x: outerBase.x, y: outerBase.y + 3.2, z: outerBase.z };
+      const innerTop = { x: innerBase.x, y: innerBase.y + 3.2, z: innerBase.z };
+      b.addStringLights(outerTop, innerTop, 0.45, 7);
+      if (prevOuterTop && prevInnerTop) {
+        b.addStringLights(prevOuterTop, outerTop, 0.35, 5);
+        b.addStringLights(prevInnerTop, innerTop, 0.35, 5);
+      }
+      prevOuterTop = outerTop;
+      prevInnerTop = innerTop;
+    }
+
+    cur = {
+      x: segEnd.x,
+      y: cur.y,
+      z: segEnd.z,
+      yaw: segYaw,
+      distance: segEndDist,
+    };
+  }
+
+  // Exit circus plaza
+  const exitLen = 5.8;
+  const exitCenter = framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen * 0.5, 0);
+  const exitEnd = framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen, 0);
+  const distExitEnd = cur.distance + exitLen;
+
+  b.addDeck({
+    centerX: exitCenter.x,
+    topY: cur.y,
+    centerZ: exitCenter.z,
+    width: trackW,
+    length: exitLen,
+    yaw: targetYaw,
+    frontTrim: 'yellow',
+    sideTrim: 'red',
+    startDist: cur.distance,
+    endDist: distExitEnd,
+  });
+  b.addSpineLine(cur, exitEnd, targetYaw, cur.distance, distExitEnd);
+
+  const eLeft = framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen - 0.8, -pLat);
+  const eRight = framePoint(cur.x, cur.y, cur.z, targetYaw, exitLen - 0.8, pLat);
+  b.addStripedPillar(eLeft, 4.8, 0.32);
+  b.addStripedPillar(eRight, 4.8, 0.32);
+  b.addStringLights(
+    { x: eLeft.x, y: eLeft.y + 4.5, z: eLeft.z },
+    { x: eRight.x, y: eRight.y + 4.5, z: eRight.z },
+    0.65,
+    9,
+  );
+
+  return {
+    x: exitEnd.x,
+    y: cur.y,
+    z: exitEnd.z,
+    yaw: targetYaw,
+    distance: distExitEnd,
+  };
+}
+
+function buildLandmarkButterHighway(
+  b: ChunkBuilder,
+  entryCursor: ChunkCursor,
+  tierInfo: DifficultyTierInfo,
+): ChunkCursor {
+  const highwayW = 7.6;
+  const triggerPos = framePoint(
+    entryCursor.x,
+    entryCursor.y,
+    entryCursor.z,
+    entryCursor.yaw,
+    2.5,
+    0,
+  );
+  b.landmark = {
+    kind: 'butterHighway',
+    name: 'Butter Highway',
+    triggerPos,
+    entered: false,
+  };
+
+  let cur = buildEntryDeckWithMilestone(
+    b,
+    entryCursor,
+    tierInfo,
+    highwayW,
+    5.4,
+    'yellow',
+    'yellow',
+    true,
+  );
+
+  // Section 1: High-speed downhill butter expressway with twin golden butter boost strips & wedge ribbons!
+  const dropLen = 15.6;
+  const dropDelta = cur.y > 4.2 ? -3.0 : cur.y > 1.2 ? -(cur.y - 0.5) : 0;
+  const dropEndY = clamp(cur.y + dropDelta, MIN_ELEV_Y, MAX_ELEV_Y);
+  const dropEnd = framePoint(cur.x, dropEndY, cur.z, cur.yaw, dropLen, 0);
+  const distDropEnd = cur.distance + dropLen;
+
+  if (Math.abs(dropEndY - cur.y) > 0.15) {
+    b.addRamp({
+      startTop: { x: cur.x, y: cur.y, z: cur.z },
+      endTop: dropEnd,
+      width: highwayW,
+      thickness: 0.58,
+      sideTrim: 'yellow',
+      startDist: cur.distance,
+      endDist: distDropEnd,
+    });
+  } else {
+    const mid = framePoint(cur.x, cur.y, cur.z, cur.yaw, dropLen * 0.5, 0);
+    b.addDeck({
+      centerX: mid.x,
+      topY: cur.y,
+      centerZ: mid.z,
+      width: highwayW,
+      length: dropLen,
+      yaw: cur.yaw,
+      frontTrim: 'yellow',
+      sideTrim: 'yellow',
+      startDist: cur.distance,
+      endDist: distDropEnd,
+    });
+  }
+  b.addSpineLine(cur, dropEnd, cur.yaw, cur.distance, distDropEnd);
+
+  // Twin side-by-side golden butter boost strips + twin wedge ribbons!
+  for (const frac of [0.24, 0.68]) {
+    const padY = lerp(cur.y, dropEndY, frac);
+    for (const lat of [-1.85, 1.85]) {
+      b.addButterBoostPad({
+        center: framePoint(cur.x, padY, cur.z, cur.yaw, dropLen * frac, lat),
+        yaw: cur.yaw,
+        width: 2.3,
+        length: 4.8,
+      });
+    }
+  }
+  for (let i = 0; i < 4; i++) {
+    const frac = 0.16 + i * 0.22;
+    const wy = lerp(cur.y, dropEndY, frac);
+    b.addCheeseWedge(framePoint(cur.x, wy, cur.z, cur.yaw, dropLen * frac, -1.85, 1.15));
+    b.addCheeseWedge(framePoint(cur.x, wy, cur.z, cur.yaw, dropLen * frac, 1.85, 1.15));
+  }
+
+  cur = { x: dropEnd.x, y: dropEndY, z: dropEnd.z, yaw: cur.yaw, distance: distDropEnd };
+
+  // Section 2: Chained Cracker Jump 1 -> Mid Express Deck -> Chained Cracker Jump 2 -> Exit Deck
+  const launch1Len = 5.6;
+  const launch1Center = framePoint(cur.x, cur.y, cur.z, cur.yaw, launch1Len * 0.5, 0);
+  const launch1End = framePoint(cur.x, cur.y, cur.z, cur.yaw, launch1Len, 0);
+  const distLaunch1End = cur.distance + launch1Len;
+
+  b.addDeck({
+    centerX: launch1Center.x,
+    topY: cur.y,
+    centerZ: launch1Center.z,
+    width: highwayW,
+    length: launch1Len,
+    yaw: cur.yaw,
+    frontTrim: 'red',
+    sideTrim: 'yellow',
+    startDist: cur.distance,
+    endDist: distLaunch1End,
+  });
+  b.addSpineLine(cur, launch1End, cur.yaw, cur.distance, distLaunch1End);
+  b.addCrackerBouncePad({
+    center: framePoint(cur.x, cur.y, cur.z, cur.yaw, launch1Len - 1.55, 0),
+    yaw: cur.yaw,
+    impulse: 16.0,
+  });
+  cur = { x: launch1End.x, y: cur.y, z: launch1End.z, yaw: cur.yaw, distance: distLaunch1End };
+
+  // Gap 1 (5.6m) with soaring golden wedge ribbon
+  const gap1 = 5.6;
+  const midDeckLen = 9.4;
+  for (let i = 0; i < 3; i++) {
+    const f = 0.24 + i * 0.26;
+    const lift = i === 1 ? 3.8 : 2.75;
+    b.addCheeseWedge(framePoint(cur.x, cur.y, cur.z, cur.yaw, gap1 * f, 0, lift));
+  }
+
+  const midDeckStart = framePoint(cur.x, cur.y, cur.z, cur.yaw, gap1, 0);
+  const midDeckCenter = framePoint(cur.x, cur.y, cur.z, cur.yaw, gap1 + midDeckLen * 0.5, 0);
+  const midDeckEnd = framePoint(cur.x, cur.y, cur.z, cur.yaw, gap1 + midDeckLen, 0);
+  const distMidEnd = cur.distance + gap1 + midDeckLen;
+
+  b.addDeck({
+    centerX: midDeckCenter.x,
+    topY: cur.y,
+    centerZ: midDeckCenter.z,
+    width: 7.2,
+    length: midDeckLen,
+    yaw: cur.yaw,
+    frontTrim: 'red',
+    sideTrim: 'yellow',
+    backTrim: 'yellow',
+    startDist: cur.distance + gap1,
+    endDist: distMidEnd,
+    isGapLanding: true,
+  });
+  b.addSpineLine(cur, midDeckEnd, cur.yaw, cur.distance, distMidEnd);
+
+  b.addButterBoostPad({
+    center: framePoint(midDeckStart.x, cur.y, midDeckStart.z, cur.yaw, 3.2, 0),
+    yaw: cur.yaw,
+    width: 2.8,
+    length: 4.0,
+  });
+  b.addCrackerBouncePad({
+    center: framePoint(midDeckStart.x, cur.y, midDeckStart.z, cur.yaw, midDeckLen - 1.55, 0),
+    yaw: cur.yaw,
+    impulse: 16.0,
+  });
+  cur = { x: midDeckEnd.x, y: cur.y, z: midDeckEnd.z, yaw: cur.yaw, distance: distMidEnd };
+
+  // Gap 2 (5.6m) onto Grand Butter Exit Deck
+  const gap2 = 5.6;
+  const exitLen = 9.0;
+  for (let i = 0; i < 3; i++) {
+    const f = 0.24 + i * 0.26;
+    const lift = i === 1 ? 3.8 : 2.75;
+    b.addCheeseWedge(framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 * f, 0, lift));
+  }
+
+  const exitCenter = framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 + exitLen * 0.5, 0);
+  const exitEnd = framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 + exitLen, 0);
+  const distExitEnd = cur.distance + gap2 + exitLen;
+
+  b.addDeck({
+    centerX: exitCenter.x,
+    topY: cur.y,
+    centerZ: exitCenter.z,
+    width: highwayW,
+    length: exitLen,
+    yaw: cur.yaw,
+    frontTrim: 'yellow',
+    sideTrim: 'blue',
+    backTrim: 'yellow',
+    startDist: cur.distance + gap2,
+    endDist: distExitEnd,
+    isGapLanding: true,
+  });
+  b.addSpineLine(cur, exitEnd, cur.yaw, cur.distance, distExitEnd);
+
+  const eLat = highwayW * 0.5 - 0.38;
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 + 0.6, -eLat), 1.7);
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 + 0.6, eLat), 1.7);
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 + exitLen - 0.6, -eLat), 1.7);
+  b.addTorchPost(framePoint(cur.x, cur.y, cur.z, cur.yaw, gap2 + exitLen - 0.6, eLat), 1.7);
+
+  return {
+    x: exitEnd.x,
+    y: cur.y,
+    z: exitEnd.z,
+    yaw: cur.yaw,
+    distance: distExitEnd,
+  };
+}
+
+function buildLandmarkKitchen(
+  b: ChunkBuilder,
+  entryCursor: ChunkCursor,
+  tierInfo: DifficultyTierInfo,
+): ChunkCursor {
+  const counterW = 7.6;
+  const triggerPos = framePoint(
+    entryCursor.x,
+    entryCursor.y,
+    entryCursor.z,
+    entryCursor.yaw,
+    2.5,
+    0,
+  );
+  b.landmark = {
+    kind: 'kitchen',
+    name: 'Sky Kitchen Counter',
+    triggerPos,
+    entered: false,
+  };
+
+  let cur = buildEntryDeckWithMilestone(b, entryCursor, tierInfo, counterW, 5.2, 'red', 'red', true);
+
+  const startOrigin: Vec3 = { x: cur.x, y: cur.y, z: cur.z };
+  const sectionLen = 9.0;
+  const totalCounterLen = sectionLen * 3;
+
+  // 3 Checkered Kitchen-Counter Sky Deck Sections
+  for (let s = 0; s < 3; s++) {
+    const center = framePoint(cur.x, cur.y, cur.z, cur.yaw, sectionLen * 0.5, 0);
+    const end = framePoint(cur.x, cur.y, cur.z, cur.yaw, sectionLen, 0);
+    const distEnd = cur.distance + sectionLen;
+
+    b.addDeck({
+      centerX: center.x,
+      topY: cur.y,
+      centerZ: center.z,
+      width: counterW,
+      length: sectionLen,
+      yaw: cur.yaw,
+      frontTrim: s === 2 ? 'yellow' : 'none',
+      sideTrim: 'red',
+      surfaceMaterial: b.pool.checkerRedWhiteMat,
+      startDist: cur.distance,
+      endDist: distEnd,
+    });
+    b.addSpineLine(cur, end, cur.yaw, cur.distance, distEnd);
+    cur = { x: end.x, y: cur.y, z: end.z, yaw: cur.yaw, distance: distEnd };
+  }
+
+  // Side counter railings & warm overhead kitchen string lights
+  const railLat = counterW * 0.5 - 0.34;
+  for (const side of [-1, 1]) {
+    const pts: Vec3[] = [];
+    for (let i = 0; i <= 6; i++) {
+      pts.push(
+        framePoint(
+          startOrigin.x,
+          startOrigin.y,
+          startOrigin.z,
+          cur.yaw,
+          lerp(0.4, totalCounterLen - 0.4, i / 6),
+          side * railLat,
+        ),
+      );
+    }
+    b.addRopeRailing(pts, 0.98, true);
+  }
+  for (const along of [4.5, 13.5, 22.5]) {
+    const lPost = framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, along, -railLat);
+    const rPost = framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, along, railLat);
+    b.addTorchPost(lPost, 2.1);
+    b.addTorchPost(rPost, 2.1);
+    b.addStringLights(
+      { x: lPost.x, y: lPost.y + 3.0, z: lPost.z },
+      { x: rPost.x, y: rPost.y + 3.0, z: rPost.z },
+      0.45,
+      9,
+    );
+  }
+
+  // 3 Animated Rolling-Pin Barrel Hurdles rolling rhythmically down staggered lanes!
+  const pinLanes: readonly [number, number][] = [
+    [-1.65, 0.05],
+    [0.0, 0.38],
+    [1.65, 0.72],
+  ];
+  for (const [lat, phase] of pinLanes) {
+    const pTop = framePoint(
+      startOrigin.x,
+      startOrigin.y,
+      startOrigin.z,
+      cur.yaw,
+      totalCounterLen - 1.4,
+      lat,
+    );
+    const pBot = framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 1.4, lat);
+    b.addRollingBarrel({
+      path: [
+        { x: pTop.x, y: pTop.y, z: pTop.z, yaw: cur.yaw, roll: 0 },
+        { x: pBot.x, y: pBot.y, z: pBot.z, yaw: cur.yaw, roll: 0 },
+      ],
+      variant: 'rollingPin',
+      speed: 0.155,
+      phase,
+    });
+  }
+
+  // 2 Giant Golden Toast-Slice Launch Ramps with airborne cheese wedges above their lips!
+  const toast1Start = framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 6.2, -1.85);
+  b.addToastSliceRamp({
+    startTop: toast1Start,
+    length: 4.0,
+    width: 2.5,
+    rise: 0.85,
+    yaw: cur.yaw,
+    startDist: entryCursor.distance + 5.2 + 6.2,
+    endDist: entryCursor.distance + 5.2 + 10.2,
+  });
+  b.addCheeseWedge(
+    framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 11.4, -1.85, 2.25),
+  );
+  b.addCheeseWedge(
+    framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 13.0, -1.85, 2.45),
+  );
+
+  const toast2Start = framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 16.4, 1.85);
+  b.addToastSliceRamp({
+    startTop: toast2Start,
+    length: 4.0,
+    width: 2.5,
+    rise: 0.85,
+    yaw: cur.yaw,
+    startDist: entryCursor.distance + 5.2 + 16.4,
+    endDist: entryCursor.distance + 5.2 + 20.4,
+  });
+  b.addCheeseWedge(
+    framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 21.6, 1.85, 2.25),
+  );
+  b.addCheeseWedge(
+    framePoint(startOrigin.x, startOrigin.y, startOrigin.z, cur.yaw, 23.2, 1.85, 2.45),
+  );
+
+  // Exit deck
+  const exitLen = 5.0;
+  const exitCenter = framePoint(cur.x, cur.y, cur.z, cur.yaw, exitLen * 0.5, 0);
+  const exitEnd = framePoint(cur.x, cur.y, cur.z, cur.yaw, exitLen, 0);
+  const distExitEnd = cur.distance + exitLen;
+
+  b.addDeck({
+    centerX: exitCenter.x,
+    topY: cur.y,
+    centerZ: exitCenter.z,
+    width: 7.0,
+    length: exitLen,
+    yaw: cur.yaw,
+    frontTrim: 'yellow',
+    sideTrim: 'blue',
+    startDist: cur.distance,
+    endDist: distExitEnd,
+  });
+  b.addSpineLine(cur, exitEnd, cur.yaw, cur.distance, distExitEnd);
+
+  return {
+    x: exitEnd.x,
+    y: cur.y,
+    z: exitEnd.z,
+    yaw: cur.yaw,
+    distance: distExitEnd,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Cheese Rain Bonus Wedge Spawner (owned by target chunk for leak-free disposal)
+// -----------------------------------------------------------------------------
+
+export function attachRainWedgeToChunk(
+  chunk: CourseChunk,
+  pool: CourseAssetPool,
+  id: number,
+  landingPos: Vec3,
+  dropHeight: number,
+): void {
+  const startY = landingPos.y + dropHeight;
+  const root = new THREE.Group();
+  root.position.set(landingPos.x, startY, landingPos.z);
+
+  const wedgeHolder = new THREE.Group();
+  wedgeHolder.rotation.z = 0.22;
+
+  const bodyMesh = new THREE.Mesh(pool.wedgeBodyGeo, [
+    pool.cheeseGoldMat,
+    pool.cheeseRindMat,
+  ]);
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  wedgeHolder.add(bodyMesh);
+
+  const wScale = 1.15;
+  const wHeight = 0.24 * wScale;
+  const holeSpecs: readonly [number, number, number, number][] = [
+    [0.06, wHeight * 0.52, -0.05, 0.065],
+    [-0.08, wHeight * 0.52, 0.03, 0.048],
+    [0.14, wHeight * 0.52, 0.06, 0.052],
+  ];
+  for (const [hx, hy, hz, hr] of holeSpecs) {
+    const hole = new THREE.Mesh(pool.wedgeHoleGeo, pool.cheeseHoleMat);
+    hole.position.set(hx * wScale, hy, hz * wScale);
+    hole.scale.set(hr * wScale, hr * wScale * 0.55, hr * wScale);
+    wedgeHolder.add(hole);
+  }
+  root.add(wedgeHolder);
+
+  const ring = new THREE.Mesh(pool.wedgeRingGeo, pool.wedgeRingMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = -0.26;
+  root.add(ring);
+
+  chunk.group.add(root);
+
+  chunk.wedges.push({
+    id,
+    position: { x: landingPos.x, y: startY, z: landingPos.z },
+    root,
+    ring,
+    baseY: landingPos.y,
+    phase: id * 0.85,
+    collected: false,
+    popping: false,
+    popProgress: 0,
+    falling: true,
+    targetY: landingPos.y,
+    fallSpeed: 7.2,
+  });
+}
+
+// -----------------------------------------------------------------------------
 // Main Chunk Factory & Clean Disposal
 // -----------------------------------------------------------------------------
 
 export function buildCourseChunk(params: BuildChunkParams): CourseChunk {
-  const { segmentIndex, archetype, entryCursor, pool, physics, rng, allocators } = params;
+  const { segmentIndex, archetype, entryCursor, pool, physics, rng, allocators, spawnPowerUpKind } =
+    params;
   const tierInfo = getTierInfo(segmentIndex);
   const builder = new ChunkBuilder(segmentIndex, entryCursor.y, pool, physics, allocators);
 
@@ -3834,6 +5861,50 @@ export function buildCourseChunk(params: BuildChunkParams): CourseChunk {
     case 'CloudFerry':
       exitCursor = buildCloudFerry(builder, entryCursor, tierInfo, rng);
       break;
+    case 'EscalatingRamps':
+      exitCursor = buildEscalatingRamps(builder, entryCursor, tierInfo);
+      break;
+    case 'BankedTrack':
+      exitCursor = buildBankedTrack(builder, entryCursor, tierInfo, rng);
+      break;
+    case 'RollingLogs':
+      exitCursor = buildRollingLogs(builder, entryCursor, tierInfo);
+      break;
+    case 'LandmarkCircus':
+      exitCursor = buildLandmarkCircus(builder, entryCursor, tierInfo);
+      break;
+    case 'LandmarkButterHighway':
+      exitCursor = buildLandmarkButterHighway(builder, entryCursor, tierInfo);
+      break;
+    case 'LandmarkKitchen':
+      exitCursor = buildLandmarkKitchen(builder, entryCursor, tierInfo);
+      break;
+  }
+
+  // Optional rare Power-Up Pickup placed deterministically on a daring side line or high deck!
+  if (spawnPowerUpKind && builder.stepZones.length > 0) {
+    // Prefer a higher non-entry deck/ramp so power-ups reward risky lines & high ramps
+    let chosenZone = builder.stepZones[Math.min(builder.stepZones.length - 1, 1)];
+    for (let i = 1; i < builder.stepZones.length; i++) {
+      const z = builder.stepZones[i];
+      if (z.maxTopY >= chosenZone.maxTopY && z.halfWidth >= 1.35) {
+        chosenZone = z;
+      }
+    }
+    const sideSign = rng() < 0.5 ? -1 : 1;
+    const maxSafeLat = Math.max(0, chosenZone.halfWidth - 0.72);
+    const latOffset =
+      chosenZone.halfWidth > 2.2 ? sideSign * Math.min(maxSafeLat, chosenZone.halfWidth * 0.58) : 0;
+    const midTopY = (chosenZone.startTopY + chosenZone.endTopY) * 0.5;
+    const puPos = framePoint(
+      chosenZone.centerX,
+      midTopY + 1.25,
+      chosenZone.centerZ,
+      chosenZone.yaw,
+      0,
+      latOffset,
+    );
+    builder.addPowerUpPickup(puPos, spawnPowerUpKind);
   }
 
   // Safe spawn point for this segment (at Start Plaza spawn or cleanly centered on segment entry deck)
@@ -3864,6 +5935,11 @@ export function buildCourseChunk(params: BuildChunkParams): CourseChunk {
     bouncePads: builder.bouncePads,
     ferries: builder.ferries,
     pendulums: builder.pendulums,
+    barrels: builder.barrels,
+    rollingLogs: builder.rollingLogs,
+    hoops: builder.hoops,
+    powerUps: builder.powerUps,
+    landmark: builder.landmark,
     flames: builder.flames,
     bulbs: builder.bulbs,
     spineSamples: builder.spineSamples,

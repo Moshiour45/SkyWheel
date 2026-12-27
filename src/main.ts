@@ -8,11 +8,15 @@ import { getLeaderboard, submitLeaderboardScore } from './leaderboard';
 import { MobileControls, type MobileInputSnapshot } from './mobile';
 import { PhysicsWorld } from './physics';
 import {
+  applyMissionProgress,
   copyShareText,
+  ensureActiveMissions,
   getDailySeedInfo,
+  getMouseRankInfo,
   loadGhostRun,
   loadProfile,
   recordRunProgress,
+  refreshCompletedMissions,
   sampleGhostFrame,
   saveGhostRun,
   saveProfile,
@@ -29,12 +33,16 @@ import {
   type GhostRun,
   type InputState,
   type LeaderboardScope,
+  type MissionKind,
+  type MouseRankInfo,
   type PhysicsConfig,
   type PlayerProfile,
   type ScorePopupVariant,
   type SkyBiomeId,
   type SkyBiomeInfo,
+  type TrickType,
   type Vec3,
+  type WeatherEventKind,
   type WheelPhysicsState,
 } from './types';
 import { GameUI } from './ui';
@@ -42,6 +50,7 @@ import { GameUI } from './ui';
 const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
 const STUMBLE_DURATION_SEC = 0.85;
+const UMBRELLA_SAVE_DURATION_SEC = 1.35;
 const GAMEOVER_FALL_SIM_SEC = 1.8;
 
 const DISTANCE_PTS_PER_METER = 10;
@@ -54,7 +63,22 @@ const STRIKE_BASE_PTS = 300;
 const BOOST_PAD_BASE_PTS = 25;
 const BOUNCE_PAD_BASE_PTS = 40;
 const CLOSE_CALL_BASE_PTS = 75;
+const TRICK_SINGLE_BASE_PTS = 150;
+const TRICK_DOUBLE_BASE_PTS = 350;
+const HOOP_BASE_PTS = 100;
+const BARREL_DODGE_BASE_PTS = 60;
 const TUMBLE_PENALTY_PTS = 150;
+
+const MAGNET_DURATION_SEC = 8.0;
+const MAGNET_RADIUS = 8.5;
+const MEGA_DURATION_SEC = 7.0;
+
+const WIND_START_DISTANCE_M = 240;
+const WIND_WARN_SEC = 1.5;
+const WIND_GUST_SEC = 5.0;
+const WIND_FORCE = 3.8;
+const CHEESE_RAIN_INTERVAL_M = 280;
+const CHEESE_RAIN_DURATION_SEC = 9.0;
 
 const GHOST_SAMPLE_INTERVAL_SEC = 0.2;
 const MAX_GHOST_FRAMES = 600;
@@ -83,6 +107,17 @@ interface SkyWheelDebugHandle {
     strikes: number;
     closeCalls: number;
     tumbles: number;
+    tricksLanded: number;
+    hoopsCleared: number;
+    barrelDodges: number;
+    umbrellaSaves: number;
+    hasUmbrella: boolean;
+    magnetRemaining: number;
+    megaRemaining: number;
+    weatherKind: WeatherEventKind;
+    windStrength: number;
+    activeTrick: TrickType;
+    rankInfo: MouseRankInfo;
     zoneName: string;
     tier: number;
     segmentIndex: number;
@@ -155,6 +190,8 @@ async function bootstrap(): Promise<void> {
 
   // 2. Profile, Endless Procedural Course, Character, PB Ghost, Follow Camera, Procedural Audio
   let profile: PlayerProfile = loadProfile();
+  ensureActiveMissions(profile);
+  saveProfile(profile);
   let gameMode: GameMode = 'classic';
   let dailyInfo = getDailySeedInfo();
 
@@ -194,6 +231,33 @@ async function bootstrap(): Promise<void> {
   let strikes = 0;
   let closeCalls = 0;
   let tumbles = 0;
+  let tricksLanded = 0;
+  let hoopsCleared = 0;
+  let barrelDodges = 0;
+  let bouncePadsHit = 0;
+  let powerUpsCollected = 0;
+  let bankedTrackEntries = 0;
+  let bankedTrackTimeSec = 0;
+  let lastBankedSegmentIndex = -1;
+  let lastBankedTrackReported = 0;
+  let runRankedUp = false;
+  let runCompletedMissions: string[] = [];
+
+  let hasUmbrella = false;
+  let magnetTimer = 0;
+  let megaTimer = 0;
+  let umbrellaSaves = 0;
+  let umbrellaTimer = 0;
+  let prevActiveTrick: TrickType = 'none';
+
+  let weatherState: 'idle' | 'windWarn' | 'windGust' | 'cheeseRain' = 'idle';
+  let weatherKind: WeatherEventKind = 'none';
+  let windStrength = 0;
+  let weatherTimer = 0;
+  let windCooldown = 22.0;
+  let windCycleCount = 0;
+  let windDirection: -1 | 1 = 1;
+  let nextCheeseRainMeters = CHEESE_RAIN_INTERVAL_M;
 
   let currentZoneName = 'Start Plaza';
   let currentTier = 0;
@@ -214,6 +278,7 @@ async function bootstrap(): Promise<void> {
   let closeCallCooldown = 0;
   let feverTrailTimer = 0;
   let pendingTouchJumpRelease = false;
+  let pendingTouchTrickSpin = false;
   let lastTouchActive = mobile.isTouchActive();
   let wheelState: WheelPhysicsState = physics.getState();
 
@@ -228,6 +293,8 @@ async function bootstrap(): Promise<void> {
     right: false,
     jumpHeld: false,
     jumpJustReleased: false,
+    trickSpinPressed: false,
+    trickFlipPressed: false,
   };
 
   // Scratch vectors to avoid per-frame allocations
@@ -242,13 +309,17 @@ async function bootstrap(): Promise<void> {
     keys.right = false;
     keys.jumpHeld = false;
     keys.jumpJustReleased = false;
+    keys.trickSpinPressed = false;
+    keys.trickFlipPressed = false;
     pendingTouchJumpRelease = false;
+    pendingTouchTrickSpin = false;
   }
 
   function makeInputSnapshot(
     allowControls: boolean,
     touch?: MobileInputSnapshot,
     touchJumpJustReleased = false,
+    touchTrickSpin = false,
   ): InputState {
     if (!allowControls) {
       return {
@@ -260,6 +331,8 @@ async function bootstrap(): Promise<void> {
         jumpJustReleased: false,
         cameraYaw: camera.yaw,
         cameraPitch: camera.pitch,
+        trickSpinPressed: false,
+        trickFlipPressed: false,
       };
     }
     const moveAxis =
@@ -277,6 +350,8 @@ async function bootstrap(): Promise<void> {
       jumpJustReleased: keys.jumpJustReleased || touchJumpJustReleased,
       cameraYaw: camera.yaw,
       cameraPitch: camera.pitch,
+      trickSpinPressed: keys.trickSpinPressed || touchTrickSpin,
+      trickFlipPressed: keys.trickFlipPressed,
     };
   }
 
@@ -325,11 +400,45 @@ async function bootstrap(): Promise<void> {
     mobile.setVisible(phase === 'playing' && !ui.isTuningOpen());
   }
 
-  function addScore(points: number): void {
-    if (points <= 0) return;
-    score += points;
+  function addScore(points: number): number {
+    if (points <= 0) return 0;
+    const rankBonusMult = 1 + getMouseRankInfo(profile.rankXp).scoreBonusPct / 100;
+    const finalPts = Math.round(points * rankBonusMult);
+    score += finalPts;
     if (score > bestScore) {
       bestScore = score;
+    }
+    return finalPts;
+  }
+
+  function evaluateMissions(showLiveFeedback = true): void {
+    const counters: Partial<Record<MissionKind, number>> = {
+      bouncePads: bouncePadsHit,
+      tricks: tricksLanded,
+      closeCalls,
+      wedges: wedgesCollected,
+      strike: strikes,
+      distance: furthestMeters,
+      bankedTrack: Math.max(bankedTrackEntries, Math.floor(bankedTrackTimeSec)),
+      powerUps: powerUpsCollected,
+    };
+    const res = applyMissionProgress(profile, counters);
+    if (res.rankedUp) {
+      runRankedUp = true;
+    }
+    if (res.newlyCompleted.length > 0) {
+      for (let i = 0; i < res.newlyCompleted.length; i++) {
+        const m = res.newlyCompleted[i];
+        runCompletedMissions.push(m.label);
+        if (showLiveFeedback) {
+          ui.showBanner(`✓ Mission: ${m.label}!`, 'mission', 2300);
+        }
+      }
+      if (showLiveFeedback) {
+        audio.playMissionComplete();
+      }
+      saveProfile(profile);
+      ui.syncProfile(profile);
     }
   }
 
@@ -358,11 +467,11 @@ async function bootstrap(): Promise<void> {
     edgeDangerTimer = 0;
     closeCalls += 1;
     incrementStreak();
-    const pts = Math.round(CLOSE_CALL_BASE_PTS * streakMultiplier);
-    addScore(pts);
+    const pts = addScore(Math.round(CLOSE_CALL_BASE_PTS * streakMultiplier));
     audio.playCloseCall();
     audio.playSqueak(0.7);
     ui.showScorePopup(`CLOSE CALL! +${pts}`, 'bonus', projectWorldPopupPos(pos));
+    evaluateMissions();
   }
 
   function resetRunMetrics(): void {
@@ -380,6 +489,31 @@ async function bootstrap(): Promise<void> {
     strikes = 0;
     closeCalls = 0;
     tumbles = 0;
+    tricksLanded = 0;
+    hoopsCleared = 0;
+    barrelDodges = 0;
+    bouncePadsHit = 0;
+    powerUpsCollected = 0;
+    bankedTrackEntries = 0;
+    bankedTrackTimeSec = 0;
+    lastBankedSegmentIndex = -1;
+    lastBankedTrackReported = 0;
+    runRankedUp = false;
+    runCompletedMissions = [];
+    hasUmbrella = false;
+    magnetTimer = 0;
+    megaTimer = 0;
+    umbrellaSaves = 0;
+    umbrellaTimer = 0;
+    prevActiveTrick = 'none';
+    weatherState = 'idle';
+    weatherKind = 'none';
+    windStrength = 0;
+    weatherTimer = 0;
+    windCooldown = 22.0;
+    windCycleCount = 0;
+    windDirection = 1;
+    nextCheeseRainMeters = CHEESE_RAIN_INTERVAL_M;
     currentZoneName = 'Start Plaza';
     currentTier = 0;
     highestTierReached = 0;
@@ -403,12 +537,49 @@ async function bootstrap(): Promise<void> {
     lastSafeYaw = course.startSpawnYaw;
     clearInputKeys();
     mobile.reset();
+    physics.setMegaMode(false);
+    physics.setExternalWind(0, 0);
     physics.setFallY(course.startFallY);
     physics.respawn(course.startSpawnPos, course.startSpawnYaw);
     wheelState = physics.getState();
     character.reset();
     character.setFever(false);
+    character.setWindVector(0, 0);
+    character.setPowerUpVisuals({
+      hasUmbrella: false,
+      umbrellaOpen: false,
+      magnetActive: false,
+      megaActive: false,
+    });
+    environment.setWeather('none', 0);
     camera.resetBehind(course.startSpawnYaw, course.startSpawnPos);
+  }
+
+  function triggerUmbrellaSave(pos: Vec3): void {
+    if (phase !== 'playing' && phase !== 'stumbling') return;
+    hasUmbrella = false;
+    umbrellaSaves += 1;
+    phase = 'umbrellaSave';
+    umbrellaTimer = UMBRELLA_SAVE_DURATION_SEC;
+    stumbleTimer = 0;
+    forcedTumble = false;
+    lastCharge = 0;
+    edgeDangerTimer = 0;
+    prevActiveTrick = 'none';
+
+    clearInputKeys();
+    mobile.reset();
+    syncMobileVisibility();
+
+    physics.setExternalWind(0, 0);
+    character.setWindVector(0, 0);
+    physics.beginUmbrellaRescue(lastSafePos, lastSafeYaw, UMBRELLA_SAVE_DURATION_SEC);
+    wheelState = physics.getState();
+
+    audio.playUmbrellaSave();
+    environment.spawnCheckpointSparkles(pos);
+    ui.showBanner('☂️ UMBRELLA SAVE!', 'umbrella', 1700);
+    ui.showScorePopup('SAVED! ☂️', 'bonus', projectWorldPopupPos(pos));
   }
 
   function triggerTumble(pos: Vec3, isForced = false): void {
@@ -424,11 +595,15 @@ async function bootstrap(): Promise<void> {
     lastCharge = 0;
     edgeDangerTimer = 0;
     feverTrailTimer = 0;
+    prevActiveTrick = 'none';
     character.setFever(false);
 
     keys.jumpHeld = false;
     keys.jumpJustReleased = false;
+    keys.trickSpinPressed = false;
+    keys.trickFlipPressed = false;
     pendingTouchJumpRelease = false;
+    pendingTouchTrickSpin = false;
     mobile.reset();
     syncMobileVisibility();
 
@@ -450,11 +625,22 @@ async function bootstrap(): Promise<void> {
     forcedGameOver = isForced;
     stumbleTimer = 0;
     forcedTumble = false;
+    umbrellaTimer = 0;
     gameOverFallTimer = 0;
     lastCharge = 0;
     edgeDangerTimer = 0;
     feverTrailTimer = 0;
+    prevActiveTrick = 'none';
+    magnetTimer = 0;
+    megaTimer = 0;
+    weatherState = 'idle';
+    weatherKind = 'none';
+    windStrength = 0;
+    physics.setMegaMode(false);
+    physics.setExternalWind(0, 0);
     character.setFever(false);
+    character.setWindVector(0, 0);
+    environment.setWeather('none', 0);
 
     recordGhostFrame();
     const seedKey = getCurrentGhostSeedKey();
@@ -476,11 +662,15 @@ async function bootstrap(): Promise<void> {
     syncMobileVisibility();
     camera.exitPointerLock();
 
+    evaluateMissions(false);
+
     const progressResult = recordRunProgress(profile, {
       score,
       distanceMeters: furthestMeters,
       wedges: wedgesCollected,
       strikes,
+      tricks: tricksLanded,
+      powerUps: powerUpsCollected,
       mode: gameMode,
       dateKey: dailyInfo.dateKey,
     });
@@ -521,6 +711,13 @@ async function bootstrap(): Promise<void> {
       closeCalls,
       newlyUnlocked: progressResult.newlyUnlocked,
       biomeName: currentBiome.name,
+      tricksLanded,
+      hoopsCleared,
+      barrelDodges,
+      umbrellaSaves,
+      rankInfo: getMouseRankInfo(profile.rankXp),
+      rankedUp: runRankedUp,
+      completedMissions: [...runCompletedMissions],
     };
     ui.showGameOver(stats);
   }
@@ -545,6 +742,8 @@ async function bootstrap(): Promise<void> {
       tierJustIncreased = true;
     }
 
+    let shouldCheckMissions = false;
+
     // 1. Continuous forward distance progress (+10 pts per new whole meter)
     const wholeMeters = Math.max(0, Math.floor(result.forwardProgressMeters));
     if (wholeMeters > furthestMeters) {
@@ -554,6 +753,7 @@ async function bootstrap(): Promise<void> {
         bestDistance = furthestMeters;
       }
       addScore(deltaMeters * DISTANCE_PTS_PER_METER);
+      shouldCheckMissions = true;
     }
 
     // 2. Steps / platforms / ramps cleared (+50 or +85 on gap landing, scaled by multiplier)
@@ -564,8 +764,7 @@ async function bootstrap(): Promise<void> {
       const basePts = step.isGapLanding
         ? STEP_BASE_PTS + GAP_HOP_BONUS_PTS
         : STEP_BASE_PTS;
-      const pts = Math.round(basePts * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(basePts * streakMultiplier));
       audio.playStepScore(streakMultiplier);
       const label = step.isGapLanding ? `+${pts} Gap Hop!` : `+${pts} Step!`;
       const variant: ScorePopupVariant = step.isGapLanding ? 'bonus' : 'positive';
@@ -576,8 +775,7 @@ async function bootstrap(): Promise<void> {
     for (let i = 0; i < result.newMilestones.length; i++) {
       const ms = result.newMilestones[i];
       incrementStreak();
-      const pts = Math.round(MILESTONE_BASE_PTS * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(MILESTONE_BASE_PTS * streakMultiplier));
       audio.playCheckpoint();
       environment.spawnCheckpointSparkles(ms.worldPos);
       ui.showScorePopup(`+${pts} Milestone!`, 'bonus', projectWorldPopupPos(ms.worldPos));
@@ -607,19 +805,18 @@ async function bootstrap(): Promise<void> {
       const wedge = result.newWedges[i];
       wedgesCollected += 1;
       incrementStreak();
-      const pts = Math.round(WEDGE_BASE_PTS * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(WEDGE_BASE_PTS * streakMultiplier));
       audio.playCollectWedge();
       environment.spawnCheeseCrumbs(wedge.worldPos, 10, 0.8);
       ui.showScorePopup(`+${pts} 🧀`, 'bonus', projectWorldPopupPos(wedge.worldPos));
+      shouldCheckMissions = true;
     }
 
     // 5. Knockable bowling pins (+40 * multiplier)
     for (let i = 0; i < result.newPins.length; i++) {
       const pin = result.newPins[i];
       pinsKnocked += 1;
-      const pts = Math.round(PIN_BASE_PTS * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(PIN_BASE_PTS * streakMultiplier));
       audio.playPinStrike();
       ui.showScorePopup(`+${pts} 🎳`, 'positive', projectWorldPopupPos(pin.worldPos));
     }
@@ -629,8 +826,7 @@ async function bootstrap(): Promise<void> {
       const strike = result.newStrikes[i];
       strikes += 1;
       incrementStreak();
-      const pts = Math.round(STRIKE_BASE_PTS * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(STRIKE_BASE_PTS * streakMultiplier));
       audio.playStrike();
       environment.spawnVictoryConfetti(strike.worldPos);
       camera.triggerStrikePunch();
@@ -640,6 +836,7 @@ async function bootstrap(): Promise<void> {
         'bonus',
         projectWorldPopupPos(strike.worldPos),
       );
+      shouldCheckMissions = true;
     }
 
     // 7. Butter Boost Pads (+25 * multiplier + speed slick!)
@@ -647,8 +844,7 @@ async function bootstrap(): Promise<void> {
       const hit = result.boostPadHits[i];
       physics.applyBoostPad(hit.dirYaw);
       audio.playBoostPad();
-      const pts = Math.round(BOOST_PAD_BASE_PTS * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(BOOST_PAD_BASE_PTS * streakMultiplier));
       environment.spawnCheeseCrumbs(hit.worldPos, 10, 0.9);
       environment.spawnCheckpointSparkles(hit.worldPos);
       ui.showScorePopup(
@@ -661,20 +857,82 @@ async function bootstrap(): Promise<void> {
     // 8. Trampoline Cracker Bounce Pads (+40 * multiplier + launch!)
     for (let i = 0; i < result.bouncePadHits.length; i++) {
       const hit = result.bouncePadHits[i];
+      bouncePadsHit += 1;
       physics.applyBouncePad(hit.impulse);
       audio.playBouncePad();
       audio.playSqueak(0.9);
-      const pts = Math.round(BOUNCE_PAD_BASE_PTS * streakMultiplier);
-      addScore(pts);
+      const pts = addScore(Math.round(BOUNCE_PAD_BASE_PTS * streakMultiplier));
       environment.spawnDustPuff(hit.worldPos, 14);
       ui.showScorePopup(
         `CRACKER BOUNCE! +${pts}`,
         'bonus',
         projectWorldPopupPos(hit.worldPos),
       );
+      shouldCheckMissions = true;
     }
 
-    // 9. Edge-Rider Close-Call Bonus (grounded near narrow edge at speed >= 5.0 for 0.55s)
+    // 9. Rare Power-Up Pickups (Umbrella, Cheese Magnet, Mega Gouda)
+    for (let i = 0; i < result.newPowerUps.length; i++) {
+      const p = result.newPowerUps[i];
+      powerUpsCollected += 1;
+      audio.playPowerUp(p.kind);
+      environment.spawnCheckpointSparkles(p.worldPos);
+      if (p.kind === 'umbrella') {
+        hasUmbrella = true;
+        ui.showScorePopup('☂️ UMBRELLA READY!', 'bonus', projectWorldPopupPos(p.worldPos));
+      } else if (p.kind === 'magnet') {
+        magnetTimer = MAGNET_DURATION_SEC;
+        ui.showScorePopup('🧲 CHEESE MAGNET!', 'bonus', projectWorldPopupPos(p.worldPos));
+      } else if (p.kind === 'mega') {
+        megaTimer = MEGA_DURATION_SEC;
+        physics.setMegaMode(true);
+        ui.showScorePopup('🧀 MEGA GOUDA!', 'bonus', projectWorldPopupPos(p.worldPos));
+      }
+      shouldCheckMissions = true;
+    }
+
+    // 10. 500m Signature Landmarks, Circus Hoops & Rolling Barrel Dodges
+    if (result.enteredLandmark) {
+      const lm = result.enteredLandmark;
+      ui.showBanner(`🎪 ${lm.name}!`, 'landmark', 2600);
+      audio.playBiomeShift();
+      environment.spawnVictoryConfetti(lm.worldPos);
+    }
+
+    for (let i = 0; i < result.newHoops.length; i++) {
+      const hoop = result.newHoops[i];
+      hoopsCleared += 1;
+      incrementStreak();
+      const pts = addScore(Math.round(HOOP_BASE_PTS * streakMultiplier));
+      audio.playHoopRing();
+      environment.spawnHoopFireworks(hoop.worldPos);
+      ui.showScorePopup(`HOOP! +${pts}`, 'bonus', projectWorldPopupPos(hoop.worldPos));
+    }
+
+    for (let i = 0; i < result.barrelDodges.length; i++) {
+      const dodge = result.barrelDodges[i];
+      barrelDodges += 1;
+      incrementStreak();
+      const pts = addScore(Math.round(BARREL_DODGE_BASE_PTS * streakMultiplier));
+      audio.playCloseCall();
+      ui.showScorePopup(`BARREL DODGE! +${pts}`, 'bonus', projectWorldPopupPos(dodge.worldPos));
+    }
+
+    // 11. Banked Skytrack mission tracking
+    if (result.onBankedTrack) {
+      if (result.tierInfo.segmentIndex !== lastBankedSegmentIndex) {
+        lastBankedSegmentIndex = result.tierInfo.segmentIndex;
+        bankedTrackEntries += 1;
+      }
+      bankedTrackTimeSec += dt;
+      const bankedCount = Math.max(bankedTrackEntries, Math.floor(bankedTrackTimeSec));
+      if (bankedCount > lastBankedTrackReported) {
+        lastBankedTrackReported = bankedCount;
+        shouldCheckMissions = true;
+      }
+    }
+
+    // 12. Edge-Rider Close-Call Bonus (grounded near narrow edge at speed >= 5.0 for 0.55s)
     if (
       result.nearEdgeDanger &&
       wheelState.grounded &&
@@ -688,6 +946,10 @@ async function bootstrap(): Promise<void> {
     } else {
       edgeDangerTimer = Math.max(0, edgeDangerTimer - dt * 2);
     }
+
+    if (shouldCheckMissions) {
+      evaluateMissions();
+    }
   }
 
   function startRun(resetCourseChunks: boolean): void {
@@ -696,6 +958,11 @@ async function bootstrap(): Promise<void> {
     if (ui.isTuningOpen()) {
       ui.toggleTuningPanel(false);
     }
+    refreshCompletedMissions(profile);
+    ensureActiveMissions(profile);
+    saveProfile(profile);
+    ui.syncProfile(profile);
+
     if (resetCourseChunks) {
       course.reset(getCurrentSeed());
     }
@@ -886,7 +1153,10 @@ async function bootstrap(): Promise<void> {
       }
       if (
         e.code === 'KeyR' &&
-        (phase === 'playing' || phase === 'stumbling' || phase === 'gameover')
+        (phase === 'playing' ||
+          phase === 'stumbling' ||
+          phase === 'umbrellaSave' ||
+          phase === 'gameover')
       ) {
         e.preventDefault();
         restartRun();
@@ -896,7 +1166,7 @@ async function bootstrap(): Promise<void> {
 
     if (editable) return;
 
-    if (phase === 'playing' || phase === 'stumbling') {
+    if (phase === 'playing' || phase === 'stumbling' || phase === 'umbrellaSave') {
       audio.unlock();
     }
 
@@ -921,12 +1191,28 @@ async function bootstrap(): Promise<void> {
         if (phase === 'playing') e.preventDefault();
         keys.right = true;
         break;
+      case 'KeyQ':
+        if (phase === 'playing' && !e.repeat) {
+          e.preventDefault();
+          keys.trickSpinPressed = true;
+        }
+        break;
+      case 'KeyE':
+        if (phase === 'playing' && !e.repeat) {
+          e.preventDefault();
+          keys.trickFlipPressed = true;
+        }
+        break;
       case 'Space':
-        if (phase === 'playing' || phase === 'stumbling') {
+        if (phase === 'playing' || phase === 'stumbling' || phase === 'umbrellaSave') {
           e.preventDefault();
         }
         if (phase === 'playing' && !e.repeat) {
-          keys.jumpHeld = true;
+          if (!wheelState.grounded) {
+            keys.trickSpinPressed = true;
+          } else {
+            keys.jumpHeld = true;
+          }
         }
         break;
       default:
@@ -985,6 +1271,17 @@ async function bootstrap(): Promise<void> {
         strikes,
         closeCalls,
         tumbles,
+        tricksLanded,
+        hoopsCleared,
+        barrelDodges,
+        umbrellaSaves,
+        hasUmbrella,
+        magnetRemaining: magnetTimer,
+        megaRemaining: megaTimer,
+        weatherKind,
+        windStrength,
+        activeTrick: wheelState.activeTrick,
+        rankInfo: getMouseRankInfo(profile.rankXp),
         zoneName: currentZoneName,
         tier: currentTier,
         segmentIndex: currentSegmentIndex,
@@ -1006,11 +1303,15 @@ async function bootstrap(): Promise<void> {
         stumbleTimer = 0;
         forcedTumble = false;
         forcedGameOver = false;
+        umbrellaTimer = 0;
         gameOverFallTimer = 0;
+        prevActiveTrick = 'none';
         physicsAccumulator = 0;
         clearInputKeys();
         mobile.reset();
 
+        physics.setExternalWind(0, 0);
+        character.setWindVector(0, 0);
         physics.setFallY(dest.fallY);
         physics.respawn(dest.spawnPos, dest.spawnYaw);
         character.reset();
@@ -1085,15 +1386,31 @@ async function bootstrap(): Promise<void> {
       if (touch.jumpJustReleased) {
         pendingTouchJumpRelease = true;
       }
+      if (touch.trickPressed) {
+        pendingTouchTrickSpin = true;
+      }
       physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 4);
 
       while (physicsAccumulator >= FIXED_DT && phase === 'playing') {
-        const stepInput = makeInputSnapshot(true, touch, pendingTouchJumpRelease);
+        const stepInput = makeInputSnapshot(
+          true,
+          touch,
+          pendingTouchJumpRelease,
+          pendingTouchTrickSpin,
+        );
         wheelState = physics.step(FIXED_DT, stepInput);
-        // Clear release edges immediately after first physics substep
+        // Clear release/one-shot edges immediately after first physics substep
         keys.jumpJustReleased = false;
+        keys.trickSpinPressed = false;
+        keys.trickFlipPressed = false;
         pendingTouchJumpRelease = false;
+        pendingTouchTrickSpin = false;
         physicsAccumulator -= FIXED_DT;
+
+        if (prevActiveTrick === 'none' && wheelState.activeTrick !== 'none') {
+          audio.playTrickStart();
+        }
+        prevActiveTrick = wheelState.activeTrick;
 
         if (wheelState.chargeRatio > 0.01) {
           lastCharge = wheelState.chargeRatio;
@@ -1103,6 +1420,42 @@ async function bootstrap(): Promise<void> {
           audio.playHop(lastCharge);
           environment.spawnDustPuff(wheelState.position, 8);
           lastCharge = 0;
+        }
+
+        if (wheelState.justLandedTrick) {
+          const landed = wheelState.justLandedTrick;
+          if (landed.clean) {
+            tricksLanded += landed.count;
+            incrementStreak();
+            const basePts =
+              landed.count >= 2 ? TRICK_DOUBLE_BASE_PTS : TRICK_SINGLE_BASE_PTS;
+            const pts = addScore(Math.round(basePts * streakMultiplier));
+            audio.playTrickLand(landed.count);
+            environment.spawnTrickBurst(wheelState.position);
+            camera.triggerTrickPop();
+            const label =
+              landed.count >= 2
+                ? `DOUBLE TRICK! +${pts}`
+                : landed.type === 'backflip'
+                  ? `CLEAN FLIP! +${pts}`
+                  : `CLEAN 360°! +${pts}`;
+            ui.showScorePopup(
+              label,
+              'bonus',
+              projectWorldPopupPos(wheelState.position),
+            );
+            if (landed.count >= 2) {
+              ui.showBanner(`DOUBLE TRICK! • +${pts} pts`, 'trick', 1900);
+            }
+            evaluateMissions();
+          } else {
+            ui.showScorePopup(
+              'Wobbly Landing!',
+              'penalty',
+              projectWorldPopupPos(wheelState.position),
+            );
+            audio.playSqueak(0.4);
+          }
         }
 
         if (wheelState.justClosedCallTilt) {
@@ -1121,9 +1474,13 @@ async function bootstrap(): Promise<void> {
           }
         }
 
-        // Sky-fall ALWAYS takes priority over wheel tip-over
+        // Sky-fall ALWAYS takes priority over wheel tip-over (Umbrella Save intercepts once!)
         if (wheelState.fellFromSky) {
-          triggerGameOver(wheelState.position, false);
+          if (hasUmbrella) {
+            triggerUmbrellaSave(wheelState.position);
+          } else {
+            triggerGameOver(wheelState.position, false);
+          }
           break;
         }
         if (wheelState.tippedOver) {
@@ -1139,9 +1496,13 @@ async function bootstrap(): Promise<void> {
         wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
         physicsAccumulator -= FIXED_DT;
 
-        // If the tumbling wheel rolls off an edge into the sky, end the run!
+        // If the tumbling wheel rolls off an edge into the sky, Umbrella Save or Game Over!
         if (wheelState.fellFromSky) {
-          triggerGameOver(wheelState.position, false);
+          if (hasUmbrella) {
+            triggerUmbrellaSave(wheelState.position);
+          } else {
+            triggerGameOver(wheelState.position, false);
+          }
           break;
         }
       }
@@ -1157,6 +1518,22 @@ async function bootstrap(): Promise<void> {
           syncMobileVisibility();
         }
       }
+    } else if (phase === 'umbrellaSave') {
+      elapsedRunSec += frameDt;
+      umbrellaTimer -= frameDt;
+      physicsAccumulator = Math.min(physicsAccumulator + frameDt, FIXED_DT * 3);
+
+      while (physicsAccumulator >= FIXED_DT && phase === 'umbrellaSave') {
+        wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
+        physicsAccumulator -= FIXED_DT;
+      }
+
+      if (!physics.isUmbrellaRescuing() || umbrellaTimer <= 0) {
+        umbrellaTimer = 0;
+        wheelState = physics.getState();
+        phase = 'playing';
+        syncMobileVisibility();
+      }
     } else if (phase === 'gameover') {
       gameOverFallTimer += frameDt;
       if (gameOverFallTimer < GAMEOVER_FALL_SIM_SEC) {
@@ -1164,6 +1541,20 @@ async function bootstrap(): Promise<void> {
         while (physicsAccumulator >= FIXED_DT) {
           wheelState = physics.step(FIXED_DT, makeInputSnapshot(false));
           physicsAccumulator -= FIXED_DT;
+        }
+      }
+    }
+
+    // Power-Up timers & active effects (Cheese Magnet + Mega Gouda)
+    if (phase === 'playing') {
+      if (magnetTimer > 0) {
+        magnetTimer = Math.max(0, magnetTimer - frameDt);
+        course.pullWedgesToward(wheelState.position, MAGNET_RADIUS, frameDt);
+      }
+      if (megaTimer > 0) {
+        megaTimer = Math.max(0, megaTimer - frameDt);
+        if (megaTimer <= 0) {
+          physics.setMegaMode(false);
         }
       }
     }
@@ -1179,6 +1570,90 @@ async function bootstrap(): Promise<void> {
       processCourseUpdate(courseResult, phase === 'playing', frameDt);
     }
 
+    // Dynamic Weather Director (Side-Wind Gusts & Golden Cheese Rain)
+    if (phase === 'playing') {
+      if (furthestMeters >= nextCheeseRainMeters) {
+        while (nextCheeseRainMeters <= furthestMeters) {
+          nextCheeseRainMeters += CHEESE_RAIN_INTERVAL_M;
+        }
+        weatherState = 'cheeseRain';
+        weatherKind = 'cheeseRain';
+        windStrength = 0;
+        weatherTimer = CHEESE_RAIN_DURATION_SEC;
+        physics.setExternalWind(0, 0);
+        character.setWindVector(0, 0);
+        course.spawnCheeseRainWedges(wheelState.position, 12);
+        ui.showBanner('🧀 GOLDEN CHEESE RAIN!', 'weather', 2500);
+        audio.playBiomeShift();
+      }
+
+      if (weatherState === 'idle') {
+        weatherKind = 'none';
+        windStrength = 0;
+        physics.setExternalWind(0, 0);
+        character.setWindVector(0, 0);
+        windCooldown -= frameDt;
+        if (furthestMeters >= WIND_START_DISTANCE_M && windCooldown <= 0) {
+          windCycleCount += 1;
+          windDirection = windCycleCount % 2 === 1 ? -1 : 1;
+          weatherState = 'windWarn';
+          weatherKind = windDirection < 0 ? 'windLeft' : 'windRight';
+          windStrength = 0.25;
+          weatherTimer = WIND_WARN_SEC;
+          ui.showBanner('💨 Crosswind Incoming!', 'weather', 1500);
+          audio.playWindGust();
+        }
+      } else if (weatherState === 'windWarn') {
+        weatherKind = windDirection < 0 ? 'windLeft' : 'windRight';
+        windStrength = 0.25;
+        physics.setExternalWind(0, 0);
+        character.setWindVector(0, 0);
+        weatherTimer -= frameDt;
+        if (weatherTimer <= 0) {
+          weatherState = 'windGust';
+          weatherTimer = WIND_GUST_SEC;
+          windStrength = 1.0;
+        }
+      } else if (weatherState === 'windGust') {
+        weatherKind = windDirection < 0 ? 'windLeft' : 'windRight';
+        windStrength = 1.0;
+        const rightX = Math.cos(wheelState.headingYaw);
+        const rightZ = -Math.sin(wheelState.headingYaw);
+        const wx = rightX * windDirection * WIND_FORCE;
+        const wz = rightZ * windDirection * WIND_FORCE;
+        physics.setExternalWind(wx, wz);
+        character.setWindVector(wx, wz);
+        weatherTimer -= frameDt;
+        if (weatherTimer <= 0) {
+          weatherState = 'idle';
+          weatherKind = 'none';
+          windStrength = 0;
+          windCooldown = 22 + ((windCycleCount * 3) % 7);
+          physics.setExternalWind(0, 0);
+          character.setWindVector(0, 0);
+        }
+      } else if (weatherState === 'cheeseRain') {
+        weatherKind = 'cheeseRain';
+        windStrength = 0;
+        physics.setExternalWind(0, 0);
+        character.setWindVector(0, 0);
+        weatherTimer -= frameDt;
+        if (weatherTimer <= 0) {
+          weatherState = 'idle';
+          weatherKind = 'none';
+          windStrength = 0;
+        }
+      }
+    } else {
+      physics.setExternalWind(0, 0);
+      character.setWindVector(0, 0);
+      if (phase === 'title' || phase === 'gameover') {
+        weatherKind = 'none';
+        windStrength = 0;
+      }
+    }
+    environment.setWeather(weatherKind, windStrength);
+
     // Dynamic Sky Biomes (smooth shader/light transition + celebratory shift banner)
     const nextBiome = environment.setBiomeProgress(phase === 'title' ? 0 : furthestMeters);
     if (nextBiome.id !== currentBiome.id) {
@@ -1191,7 +1666,7 @@ async function bootstrap(): Promise<void> {
     }
 
     // Personal Best Ghost recording (5Hz) & playback
-    if (phase === 'playing' || phase === 'stumbling') {
+    if (phase === 'playing' || phase === 'stumbling' || phase === 'umbrellaSave') {
       ghostRecordTimer += frameDt;
       if (ghostRecordTimer >= GHOST_SAMPLE_INTERVAL_SEC) {
         ghostRecordTimer -= GHOST_SAMPLE_INTERVAL_SEC;
@@ -1210,7 +1685,12 @@ async function bootstrap(): Promise<void> {
 
     // Build character visual state (preserve forced QA animation flags if needed)
     let characterState: WheelPhysicsState = wheelState;
-    if (phase === 'gameover' && forcedGameOver) {
+    if (phase === 'umbrellaSave') {
+      characterState = {
+        ...wheelState,
+        animState: 'umbrellaFloat',
+      };
+    } else if (phase === 'gameover' && forcedGameOver) {
       characterState = {
         ...wheelState,
         fellFromSky: true,
@@ -1240,6 +1720,12 @@ async function bootstrap(): Promise<void> {
 
     const feverActive = phase === 'playing' && streakMultiplier >= 3.0;
     character.setFever(feverActive);
+    character.setPowerUpVisuals({
+      hasUmbrella,
+      umbrellaOpen: phase === 'umbrellaSave',
+      magnetActive: magnetTimer > 0,
+      megaActive: megaTimer > 0,
+    });
     if (feverActive) {
       feverTrailTimer += frameDt;
       if (feverTrailTimer >= FEVER_TRAIL_INTERVAL_SEC) {
@@ -1256,13 +1742,16 @@ async function bootstrap(): Promise<void> {
     if (
       phase === 'playing' ||
       phase === 'stumbling' ||
+      phase === 'umbrellaSave' ||
       (phase === 'gameover' && gameOverFallTimer < GAMEOVER_FALL_SIM_SEC)
     ) {
       camera.update(frameDt, characterState, phase === 'playing', feverActive);
     }
 
     const isActivelyPlaying = phase === 'playing';
+    const isAirborne = isActivelyPlaying && !wheelState.grounded;
     mobile.setChargeRatio(isActivelyPlaying ? wheelState.chargeRatio : 0);
+    mobile.setAirborne(isAirborne);
     audio.updateRolling(
       frameDt,
       isActivelyPlaying ? wheelState.speed : 0,
@@ -1271,7 +1760,7 @@ async function bootstrap(): Promise<void> {
     );
     audio.updateMusic(
       frameDt,
-      phase === 'playing' || phase === 'stumbling',
+      phase === 'playing' || phase === 'stumbling' || phase === 'umbrellaSave',
       streakMultiplier,
       phase === 'stumbling',
     );
@@ -1306,6 +1795,15 @@ async function bootstrap(): Promise<void> {
       biomeId: currentBiome.id,
       dailyLabel: dailyInfo.label,
       feverActive,
+      hasUmbrella,
+      magnetRemaining: magnetTimer,
+      megaRemaining: megaTimer,
+      weatherKind,
+      windStrength,
+      tricksLanded,
+      rankInfo: getMouseRankInfo(profile.rankXp),
+      activeTrick: wheelState.activeTrick,
+      airborne: isAirborne,
     });
 
     renderer.render(scene, camera.camera);

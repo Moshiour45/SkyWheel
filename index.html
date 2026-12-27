@@ -79,9 +79,13 @@
             🏆 Best: 0
           </div>
 
+          <!-- Compact Mouse Rank Badge & 3 Active Missions -->
+          <div id="title-rank-badge" class="mt-3"></div>
+          <div id="title-missions" class="mt-2.5 text-left"></div>
+
           <div
             id="controls-grid"
-            class="controls-grid mt-3.5 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-4 sm:grid-cols-2 sm:gap-2.5 sm:p-3.5 sm:text-sm"
+            class="controls-grid mt-3 grid grid-cols-1 gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left text-xs text-amber-50/90 sm:mt-3.5 sm:grid-cols-2 sm:gap-2 sm:p-3 sm:text-xs"
           >
             <div class="flex items-center gap-2">
               <kbd class="kbd-badge shrink-0">Mouse</kbd>
@@ -102,8 +106,12 @@
               <span>Carve &amp; Steer</span>
             </div>
             <div class="flex items-center gap-2">
-              <kbd class="kbd-badge shrink-0">Space</kbd>
-              <span>Hold &amp; Release to Hop</span>
+              <span class="flex shrink-0 items-center gap-1">
+                <kbd class="kbd-badge">Space</kbd>
+                <kbd class="kbd-badge">Q</kbd>
+                <kbd class="kbd-badge">E</kbd>
+              </span>
+              <span>Hop &amp; Mid-Air Tricks</span>
             </div>
           </div>
 
@@ -147,50 +155,83 @@
         <div
           class="safe-top pointer-events-none fixed inset-x-0 top-0 flex items-start justify-between gap-1.5 sm:gap-2"
         >
-          <div
-            class="hud-top-left pointer-events-auto flex min-w-0 flex-1 flex-wrap items-center gap-1 sm:gap-1.5"
-          >
+          <div class="flex min-w-0 flex-1 flex-col gap-1 sm:gap-1.5">
             <div
-              id="score-pill"
-              class="rounded-full border border-amber-300/60 bg-amber-950/80 px-2.5 py-1 font-mono text-xs font-black tracking-wide whitespace-nowrap text-amber-200 tabular-nums shadow-[0_4px_16px_rgba(245,158,11,0.28)] backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+              class="hud-top-left pointer-events-auto flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5"
             >
-              ⭐ 0
+              <div
+                id="score-pill"
+                class="rounded-full border border-amber-300/60 bg-amber-950/80 px-2.5 py-1 font-mono text-xs font-black tracking-wide whitespace-nowrap text-amber-200 tabular-nums shadow-[0_4px_16px_rgba(245,158,11,0.28)] backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-sm"
+              >
+                ⭐ 0
+              </div>
+              <div
+                id="streak-pill"
+                class="streak-pill hidden rounded-full border border-orange-300/65 bg-orange-600/85 px-2 py-1 font-mono text-[11px] font-black tracking-wide whitespace-nowrap text-amber-50 tabular-nums shadow-[0_4px_16px_rgba(249,115,22,0.42)] backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+              >
+                🔥 1.5x
+              </div>
+              <div
+                id="best-pill"
+                class="rounded-full border border-amber-300/30 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-bold whitespace-nowrap text-amber-300/95 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+              >
+                🏆 0
+              </div>
+              <div
+                id="zone-pill"
+                class="rounded-full border border-sky-300/30 bg-slate-950/72 px-2.5 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap text-sky-100 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-xs"
+              >
+                ☀️ Morning Sky • Start Plaza • 0m
+              </div>
+              <div
+                id="wedges-pill"
+                class="rounded-full border border-amber-300/35 bg-amber-950/65 px-2 py-1 font-mono text-[11px] font-bold whitespace-nowrap text-amber-300 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+              >
+                🧀 0
+              </div>
+              <div
+                id="tumbles-pill"
+                class="rounded-full border border-white/15 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-rose-200/90 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+              >
+                💫 0
+              </div>
+              <div
+                id="timer-pill"
+                class="rounded-full border border-white/15 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-semibold tracking-wider whitespace-nowrap text-white/95 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+              >
+                00:00.0
+              </div>
             </div>
+
+            <!-- Compact Active Power-Up & Weather Status Strip (pills hidden unless active) -->
             <div
-              id="streak-pill"
-              class="streak-pill hidden rounded-full border border-orange-300/65 bg-orange-600/85 px-2 py-1 font-mono text-[11px] font-black tracking-wide whitespace-nowrap text-amber-50 tabular-nums shadow-[0_4px_16px_rgba(249,115,22,0.42)] backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
+              id="hud-status-strip"
+              class="pointer-events-none flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5"
             >
-              🔥 1.5x
-            </div>
-            <div
-              id="best-pill"
-              class="rounded-full border border-amber-300/30 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-bold whitespace-nowrap text-amber-300/95 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
-            >
-              🏆 0
-            </div>
-            <div
-              id="zone-pill"
-              class="rounded-full border border-sky-300/30 bg-slate-950/72 px-2.5 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap text-sky-100 shadow-lg backdrop-blur-md sm:px-3.5 sm:py-1.5 sm:text-xs"
-            >
-              ☀️ Morning Sky • Start Plaza • 0m
-            </div>
-            <div
-              id="wedges-pill"
-              class="rounded-full border border-amber-300/35 bg-amber-950/65 px-2 py-1 font-mono text-[11px] font-bold whitespace-nowrap text-amber-300 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
-            >
-              🧀 0
-            </div>
-            <div
-              id="tumbles-pill"
-              class="rounded-full border border-white/15 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-semibold whitespace-nowrap text-rose-200/90 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
-            >
-              💫 0
-            </div>
-            <div
-              id="timer-pill"
-              class="rounded-full border border-white/15 bg-slate-950/72 px-2 py-1 font-mono text-[11px] font-semibold tracking-wider whitespace-nowrap text-white/95 tabular-nums shadow-lg backdrop-blur-md sm:px-3 sm:py-1.5 sm:text-xs"
-            >
-              00:00.0
+              <div
+                id="powerup-umbrella"
+                class="powerup-pill hidden rounded-full border border-sky-300/70 bg-sky-950/82 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wide whitespace-nowrap text-sky-100 shadow-[0_4px_14px_rgba(56,189,248,0.35)] backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs"
+              >
+                ☂️ READY
+              </div>
+              <div
+                id="powerup-magnet"
+                class="powerup-pill hidden rounded-full border border-fuchsia-300/70 bg-fuchsia-950/82 px-2.5 py-0.5 font-mono text-[11px] font-extrabold tracking-wide whitespace-nowrap text-fuchsia-100 tabular-nums shadow-[0_4px_14px_rgba(232,121,249,0.35)] backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs"
+              >
+                🧲 0.0s
+              </div>
+              <div
+                id="powerup-mega"
+                class="powerup-pill powerup-mega-active hidden rounded-full border border-yellow-200/85 bg-amber-600/88 px-2.5 py-0.5 font-mono text-[11px] font-black tracking-wide whitespace-nowrap text-amber-50 tabular-nums shadow-[0_4px_18px_rgba(250,204,21,0.5)] backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs"
+              >
+                🧀 MEGA 0.0s
+              </div>
+              <div
+                id="weather-pill"
+                class="weather-pill hidden rounded-full border border-cyan-300/65 bg-slate-900/82 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wide whitespace-nowrap text-cyan-100 shadow-[0_4px_14px_rgba(56,189,248,0.35)] backdrop-blur-md sm:px-3 sm:py-1 sm:text-xs"
+              >
+                💨 Crosswind ←
+              </div>
             </div>
           </div>
 
@@ -267,6 +308,9 @@
           >
           <span class="flex items-center gap-1.5"
             ><kbd class="kbd-badge kbd-sm">Space</kbd> hold, let go to hop</span
+          >
+          <span class="flex items-center gap-1.5"
+            ><kbd class="kbd-badge kbd-sm">Q</kbd><kbd class="kbd-badge kbd-sm">E</kbd> trick</span
           >
           <span class="flex items-center gap-1.5"
             ><kbd class="kbd-badge kbd-sm">R</kbd> restart</span
@@ -348,6 +392,19 @@
           >
             Game Over!
           </h1>
+
+          <!-- Rank-Up Celebration Banner (hidden unless rankedUp) -->
+          <div
+            id="go-rankup-banner"
+            class="rankup-banner mt-2.5 hidden rounded-2xl border border-yellow-200/80 bg-gradient-to-r from-amber-500/30 via-yellow-400/25 to-orange-500/30 px-3.5 py-2 text-center shadow-[0_8px_26px_rgba(250,204,21,0.38)]"
+          >
+            <div class="text-xs font-black tracking-wider text-yellow-100 uppercase">
+              🎖️ Mouse Rank Up!
+            </div>
+          </div>
+
+          <!-- Compact Mouse Rank Badge -->
+          <div id="go-rank-badge" class="mt-2.5"></div>
 
           <!-- Newly Unlocked Cosmetics Golden Callout (hidden if empty) -->
           <div
@@ -450,6 +507,28 @@
             </div>
             <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
               <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Tricks
+              </div>
+              <div
+                id="go-tricks"
+                class="mt-0.5 font-mono text-sm font-bold text-cyan-200 tabular-nums"
+              >
+                0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
+                Hoops • Saves
+              </div>
+              <div
+                id="go-hoops-saves"
+                class="mt-0.5 font-mono text-sm font-bold text-sky-200 tabular-nums"
+              >
+                🎪 0 • ☂️ 0
+              </div>
+            </div>
+            <div class="rounded-xl border border-white/8 bg-slate-900/55 px-3 py-1.5">
+              <div class="text-[10px] font-semibold tracking-wider text-amber-100/65 uppercase">
                 Tumbles
               </div>
               <div
@@ -471,6 +550,9 @@
               </div>
             </div>
           </div>
+
+          <!-- 3 Active Missions Progress Summary -->
+          <div id="go-missions" class="mt-3 text-left"></div>
 
           <div class="mt-4 flex flex-col gap-2 sm:flex-row">
             <button

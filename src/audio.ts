@@ -1,3 +1,5 @@
+import type { PowerUpKind } from './types.ts';
+
 /**
  * Pure Web Audio API procedural sound synthesizer for SkyWheel.
  * Zero external audio assets; safely handles suspended AudioContext until first user gesture.
@@ -1195,6 +1197,413 @@ export class SoundEngine {
       bp.connect(bg);
       bg.connect(this.masterGain);
       breeze.start(now, Math.random() * 0.8, 0.6);
+    }
+  }
+
+  /**
+   * Snappy acrobatic mid-air spin/flip whoosh + crisp ascending synth zip.
+   */
+  public playTrickStart(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // Crisp upward pitch flick
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(1040, now + 0.14);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.15, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+
+    // Aerodynamic spin whoosh
+    if (this.noiseBuffer) {
+      const whoosh = this.ctx.createBufferSource();
+      whoosh.buffer = this.noiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(750, now);
+      bp.frequency.exponentialRampToValueAtTime(2400, now + 0.14);
+      bp.Q.setValueAtTime(2.0, now);
+
+      const wg = this.ctx.createGain();
+      wg.gain.setValueAtTime(0.0001, now);
+      wg.gain.linearRampToValueAtTime(0.11, now + 0.02);
+      wg.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+      whoosh.connect(bp);
+      bp.connect(wg);
+      wg.connect(this.masterGain);
+      whoosh.start(now, Math.random() * 0.8, 0.2);
+    }
+  }
+
+  /**
+   * Crisp celebratory trick landing chime (scales up with multi-trick count).
+   */
+  public playTrickLand(count: number): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const isDouble = count >= 2;
+    const notes = isDouble
+      ? [
+          { freq: 659.25, delay: 0.0, dur: 0.2, amp: 0.14 },  // E5
+          { freq: 880.0, delay: 0.055, dur: 0.22, amp: 0.15 }, // A5
+          { freq: 1174.66, delay: 0.11, dur: 0.26, amp: 0.16 }, // D6
+          { freq: 1567.98, delay: 0.165, dur: 0.44, amp: 0.18 }, // G6
+        ]
+      : [
+          { freq: 659.25, delay: 0.0, dur: 0.18, amp: 0.14 },  // E5
+          { freq: 987.77, delay: 0.065, dur: 0.3, amp: 0.16 }, // B5
+        ];
+
+    for (const n of notes) {
+      const t = now + n.delay;
+      const osc = this.ctx.createOscillator();
+      const sparkle = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const sparkleMix = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, t);
+
+      sparkle.type = 'sine';
+      sparkle.frequency.setValueAtTime(n.freq * 2, t);
+      sparkleMix.gain.setValueAtTime(0.32, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(n.amp, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + n.dur);
+
+      osc.connect(gain);
+      sparkle.connect(sparkleMix);
+      sparkleMix.connect(gain);
+      gain.connect(this.masterGain);
+
+      osc.start(t);
+      sparkle.start(t);
+      osc.stop(t + n.dur + 0.02);
+      sparkle.stop(t + n.dur + 0.02);
+    }
+  }
+
+  /**
+   * Distinct crisp pickup SFX per power-up kind (umbrella / magnet / mega).
+   */
+  public playPowerUp(kind: PowerUpKind): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    if (kind === 'umbrella') {
+      // Breezy ascending sky-chime (C5 - G5 - C6) + airy fabric pop
+      const notes = [523.25, 783.99, 1046.5];
+      notes.forEach((freq, i) => {
+        if (!this.ctx || !this.masterGain) return;
+        const t = now + i * 0.06;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.15, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+      return;
+    }
+
+    if (kind === 'magnet') {
+      // Electric magnetic zing with fast shimmer vibrato
+      const osc = this.ctx.createOscillator();
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(360, now);
+      osc.frequency.exponentialRampToValueAtTime(1180, now + 0.24);
+
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(36, now);
+      lfoGain.gain.setValueAtTime(55, now);
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      lfo.start(now);
+      osc.stop(now + 0.34);
+      lfo.stop(now + 0.34);
+      return;
+    }
+
+    // 'mega' -> Bold golden heroic power swell + deep punch + triumphant octave chime
+    const bass = this.ctx.createOscillator();
+    const bassGain = this.ctx.createGain();
+    bass.type = 'sawtooth';
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420, now);
+    lp.frequency.exponentialRampToValueAtTime(1800, now + 0.22);
+
+    bass.frequency.setValueAtTime(130.81, now);
+    bass.frequency.exponentialRampToValueAtTime(261.63, now + 0.24);
+    bassGain.gain.setValueAtTime(0.0001, now);
+    bassGain.gain.linearRampToValueAtTime(0.15, now + 0.02);
+    bassGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    bass.connect(lp);
+    lp.connect(bassGain);
+    bassGain.connect(this.masterGain);
+    bass.start(now);
+    bass.stop(now + 0.4);
+
+    const chord = [523.25, 659.25, 1046.5];
+    chord.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + 0.05 + i * 0.055;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.38);
+    });
+  }
+
+  /**
+   * Canopy *WHOOMP-POP* open + buoyant angelic sky-float chord on umbrella rescue.
+   */
+  public playUmbrellaSave(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    // 1. Crisp umbrella canopy pop
+    const pop = this.ctx.createOscillator();
+    const popGain = this.ctx.createGain();
+    pop.type = 'sine';
+    pop.frequency.setValueAtTime(180, now);
+    pop.frequency.exponentialRampToValueAtTime(520, now + 0.08);
+    popGain.gain.setValueAtTime(0.0001, now);
+    popGain.gain.linearRampToValueAtTime(0.22, now + 0.01);
+    popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    pop.connect(popGain);
+    popGain.connect(this.masterGain);
+    pop.start(now);
+    pop.stop(now + 0.16);
+
+    if (this.noiseBuffer) {
+      const puff = this.ctx.createBufferSource();
+      puff.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(620, now);
+      bp.frequency.exponentialRampToValueAtTime(1500, now + 0.14);
+      bp.Q.setValueAtTime(1.4, now);
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.0001, now);
+      pg.gain.linearRampToValueAtTime(0.16, now + 0.015);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      puff.connect(bp);
+      bp.connect(pg);
+      pg.connect(this.masterGain);
+      puff.start(now, Math.random() * 0.8, 0.24);
+    }
+
+    // 2. Buoyant floating sky-rescue triad shimmer (F5 - A5 - C6 - F6)
+    const rescueNotes = [698.46, 880.0, 1046.5, 1396.91];
+    rescueNotes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + 0.06 + i * 0.07;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.5);
+    });
+  }
+
+  /**
+   * Swooshing crosswind gust with airy whistle overtone.
+   */
+  public playWindGust(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+
+    if (this.noiseBuffer) {
+      const gust = this.ctx.createBufferSource();
+      gust.buffer = this.noiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(340, now);
+      bp.frequency.exponentialRampToValueAtTime(1450, now + 0.35);
+      bp.frequency.exponentialRampToValueAtTime(520, now + 0.85);
+      bp.Q.setValueAtTime(2.6, now);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.22);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+
+      gust.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.masterGain);
+      gust.start(now, Math.random() * 0.6, 0.94);
+    }
+
+    // Soft whistling wind resonance
+    const whistle = this.ctx.createOscillator();
+    const wGain = this.ctx.createGain();
+    whistle.type = 'sine';
+    whistle.frequency.setValueAtTime(520, now);
+    whistle.frequency.exponentialRampToValueAtTime(860, now + 0.32);
+    whistle.frequency.exponentialRampToValueAtTime(480, now + 0.78);
+
+    wGain.gain.setValueAtTime(0.0001, now);
+    wGain.gain.linearRampToValueAtTime(0.045, now + 0.2);
+    wGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.82);
+
+    whistle.connect(wGain);
+    wGain.connect(this.masterGain);
+    whistle.start(now);
+    whistle.stop(now + 0.85);
+  }
+
+  /**
+   * Rewarding 4-note ascending arcade badge fanfare when completing a mission.
+   */
+  public playMissionComplete(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const notes = [
+      { freq: 659.25, delay: 0.0, dur: 0.22, amp: 0.14 },   // E5
+      { freq: 830.61, delay: 0.08, dur: 0.24, amp: 0.15 },  // G#5
+      { freq: 987.77, delay: 0.16, dur: 0.26, amp: 0.16 },  // B5
+      { freq: 1318.51, delay: 0.24, dur: 0.54, amp: 0.19 }, // E6
+    ];
+
+    for (const n of notes) {
+      const t = now + n.delay;
+      const fund = this.ctx.createOscillator();
+      const bell = this.ctx.createOscillator();
+      const bellMix = this.ctx.createGain();
+      const gain = this.ctx.createGain();
+
+      fund.type = 'triangle';
+      fund.frequency.setValueAtTime(n.freq, t);
+
+      bell.type = 'sine';
+      bell.frequency.setValueAtTime(n.freq * 2, t);
+      bellMix.gain.setValueAtTime(0.3, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(n.amp, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + n.dur);
+
+      fund.connect(gain);
+      bell.connect(bellMix);
+      bellMix.connect(gain);
+      gain.connect(this.masterGain);
+
+      fund.start(t);
+      bell.start(t);
+      fund.stop(t + n.dur + 0.03);
+      bell.stop(t + n.dur + 0.03);
+    }
+  }
+
+  /**
+   * Joyful circus-hoop clear bell ring + sparkling firework pop.
+   */
+  public playHoopRing(): void {
+    if (!this.isReady() || !this.ctx || !this.masterGain) return;
+
+    const now = this.ctx.currentTime;
+    const ringNotes = [
+      { freq: 1046.5, delay: 0.0, dur: 0.34, amp: 0.16 },  // C6
+      { freq: 1567.98, delay: 0.055, dur: 0.42, amp: 0.15 }, // G6
+    ];
+
+    for (const r of ringNotes) {
+      const t = now + r.delay;
+      const osc = this.ctx.createOscillator();
+      const over = this.ctx.createOscillator();
+      const overMix = this.ctx.createGain();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(r.freq, t);
+
+      over.type = 'triangle';
+      over.frequency.setValueAtTime(r.freq * 2.4, t); // Bright metallic bell partial
+      overMix.gain.setValueAtTime(0.24, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(r.amp, t + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + r.dur);
+
+      osc.connect(gain);
+      over.connect(overMix);
+      overMix.connect(gain);
+      gain.connect(this.masterGain);
+
+      osc.start(t);
+      over.start(t);
+      osc.stop(t + r.dur + 0.02);
+      over.stop(t + r.dur + 0.02);
+    }
+
+    // Subtle celebratory firework crackle puff
+    if (this.noiseBuffer) {
+      const pop = this.ctx.createBufferSource();
+      pop.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(3200, now + 0.04);
+
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.0001, now + 0.04);
+      pg.gain.linearRampToValueAtTime(0.08, now + 0.055);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+      pop.connect(hp);
+      hp.connect(pg);
+      pg.connect(this.masterGain);
+      pop.start(now + 0.04, Math.random() * 0.8, 0.16);
     }
   }
 

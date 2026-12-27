@@ -51,6 +51,7 @@ export class FollowCamera {
   private isPortrait = false;
   private portraitBlend = 0;
   private stumbleBlend = 0;
+  private umbrellaBlend = 0;
 
   private isDragging = false;
   private lastPointerX = 0;
@@ -63,6 +64,7 @@ export class FollowCamera {
   private shakeIntensity = 0;
   private shakePhase = 0;
   private strikePunchTimer = 0;
+  private trickPopTimer = 0;
 
   private currentLookTarget = new THREE.Vector3(0, 1.5, 3.5);
   private currentCamPos = new THREE.Vector3(0, 4.2, 11.1);
@@ -125,6 +127,11 @@ export class FollowCamera {
     this.triggerShake(0.28);
   }
 
+  triggerTrickPop(): void {
+    this.trickPopTimer = 0.25;
+    this.triggerShake(0.14);
+  }
+
   setResize(width: number, height: number): void {
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
@@ -139,8 +146,10 @@ export class FollowCamera {
     this.pitch = DEFAULT_PITCH;
     this.shakeIntensity = 0;
     this.strikePunchTimer = 0;
+    this.trickPopTimer = 0;
     this.manualLookTimer = 0;
     this.stumbleBlend = 0;
+    this.umbrellaBlend = 0;
     this.portraitBlend = this.isPortrait ? 1 : 0;
     this.distance = this.targetDistance + PORTRAIT_DISTANCE_BONUS * this.portraitBlend;
 
@@ -172,7 +181,15 @@ export class FollowCamera {
     const strikePulse =
       this.strikePunchTimer > 0 ? Math.sin((this.strikePunchTimer / 0.35) * Math.PI) : 0;
 
+    if (this.trickPopTimer > 0) {
+      this.trickPopTimer = Math.max(0, this.trickPopTimer - safeDt);
+    }
+    const trickPulse =
+      this.trickPopTimer > 0 ? Math.sin((this.trickPopTimer / 0.25) * Math.PI) : 0;
+
+    const isUmbrellaFloat = state.animState === 'umbrellaFloat';
     const isStumbling =
+      !isUmbrellaFloat &&
       !state.fellFromSky &&
       (state.tippedOver || state.animState === 'stumble' || state.animState === 'recovering');
 
@@ -182,9 +199,14 @@ export class FollowCamera {
       !this.isDragging &&
       this.activeTouches.size === 0 &&
       this.manualLookTimer <= 0 &&
-      !state.fellFromSky
+      (!state.fellFromSky || isUmbrellaFloat)
     ) {
-      if (isStumbling) {
+      if (isUmbrellaFloat) {
+        // Gentle non-snapping drift behind heading during cocktail umbrella rescue
+        const yawDelta = wrapAngle(state.headingYaw - this.yaw);
+        const alpha = 1 - Math.exp(-0.9 * safeDt);
+        this.yaw = wrapAngle(this.yaw + yawDelta * alpha);
+      } else if (isStumbling) {
         // Gently settle behind the righted wheel heading during get-up without snapping
         if (state.animState === 'recovering' || state.recoveryProgress > 0.45) {
           const yawDelta = wrapAngle(state.headingYaw - this.yaw);
@@ -216,28 +238,39 @@ export class FollowCamera {
     const stumbleAlpha = 1 - Math.exp(-7.0 * safeDt);
     this.stumbleBlend += (stumbleTarget - this.stumbleBlend) * stumbleAlpha;
 
-    // Smooth zoom damping (with portrait pullback bonus, subtle stumble margin, and strike punch)
+    // Smooth cinematic pullback (+1.6m) & softer damping during umbrella sky-rescue
+    const umbrellaTarget = isUmbrellaFloat ? 1 : 0;
+    const umbrellaAlpha = 1 - Math.exp(-4.5 * safeDt);
+    this.umbrellaBlend += (umbrellaTarget - this.umbrellaBlend) * umbrellaAlpha;
+
+    // Smooth zoom damping (portrait bonus, stumble margin, umbrella pullback, strike/trick punch)
     const strikeZoomPull = strikePulse * 1.15;
+    const trickZoomPull = trickPulse * 0.55;
     const desiredDistance = Math.max(
       4.2,
       this.targetDistance +
         PORTRAIT_DISTANCE_BONUS * this.portraitBlend +
-        0.55 * this.stumbleBlend -
-        strikeZoomPull,
+        0.55 * this.stumbleBlend +
+        1.6 * this.umbrellaBlend -
+        strikeZoomPull -
+        trickZoomPull,
     );
-    const zoomRate = strikePulse > 0 ? 18.0 : 10.0;
+    const zoomRate =
+      strikePulse > 0 || trickPulse > 0 ? 18.0 : this.umbrellaBlend > 0.05 ? 6.5 : 10.0;
     const zoomAlpha = 1 - Math.exp(-zoomRate * safeDt);
     this.distance += (desiredDistance - this.distance) * zoomAlpha;
 
     // Look target slightly above wheel center with subtle forward velocity lead
     const forwardX = -Math.sin(state.headingYaw);
     const forwardZ = -Math.cos(state.headingYaw);
-    const lead =
+    const rawLead =
       state.fellFromSky || isStumbling
         ? 0
         : clamp(state.forwardSpeed * 0.065, -0.35, 0.85);
-    const crouchDrop = isStumbling || state.fellFromSky ? 0 : state.chargeRatio * 0.14;
-    const lookHeight = 0.95 - 0.22 * this.stumbleBlend - crouchDrop;
+    const lead = rawLead * (1 - this.umbrellaBlend);
+    const crouchDrop =
+      isStumbling || state.fellFromSky || isUmbrellaFloat ? 0 : state.chargeRatio * 0.14;
+    const lookHeight = 0.95 - 0.22 * this.stumbleBlend + 0.35 * this.umbrellaBlend - crouchDrop;
 
     this.desiredLookTarget.set(
       state.position.x + forwardX * lead,
@@ -245,27 +278,30 @@ export class FollowCamera {
       state.position.z + forwardZ * lead,
     );
 
-    const targetRate = isStumbling ? 8.5 : 12.5;
+    const baseTargetRate = isStumbling ? 8.5 : 12.5;
+    const targetRate = baseTargetRate + (5.2 - baseTargetRate) * this.umbrellaBlend;
     const targetAlpha = 1 - Math.exp(-targetRate * safeDt);
     this.currentLookTarget.lerp(this.desiredLookTarget, targetAlpha);
 
     // Compute desired chase position behind camera yaw & pitch
     this.computeOrbitPosition(this.currentLookTarget, this.desiredCamPos);
 
-    const posRate = isStumbling ? 7.5 : 9.5;
+    const basePosRate = isStumbling ? 7.5 : 9.5;
+    const posRate = basePosRate + (4.8 - basePosRate) * this.umbrellaBlend;
     const posAlpha = 1 - Math.exp(-posRate * safeDt);
     this.currentCamPos.lerp(this.desiredCamPos, posAlpha);
 
-    // Dynamic speed FOV boost (58 -> 68 deg, +8 deg portrait, +3.5 deg fever, +strike punch)
-    const effectiveSpeed = isStumbling || state.fellFromSky ? 0 : state.speed;
+    // Dynamic speed FOV boost (58 -> 68 deg, +8 deg portrait, +3.5 deg fever, +strike/trick pop)
+    const effectiveSpeed = isStumbling || state.fellFromSky || isUmbrellaFloat ? 0 : state.speed;
     const speedRatio = clamp((effectiveSpeed - 2.0) / 11.5, 0, 1);
     const baseFov = BASE_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
     const maxFov = MAX_FOV + PORTRAIT_FOV_BONUS * this.portraitBlend;
     const feverFovBonus = feverActive && !isStumbling && !state.fellFromSky ? 3.5 : 0;
     const strikeFovPunch = strikePulse * 4.5;
+    const trickFovPop = trickPulse * 3.8;
     const desiredFov =
-      baseFov + (maxFov - baseFov) * speedRatio + feverFovBonus + strikeFovPunch;
-    const fovRate = strikePulse > 0 ? 18.0 : 5.5;
+      baseFov + (maxFov - baseFov) * speedRatio + feverFovBonus + strikeFovPunch + trickFovPop;
+    const fovRate = strikePulse > 0 || trickPulse > 0 ? 20.0 : 5.5;
     const fovAlpha = 1 - Math.exp(-fovRate * safeDt);
     const nextFov = this.camera.fov + (desiredFov - this.camera.fov) * fovAlpha;
     if (Math.abs(nextFov - this.camera.fov) > 0.01) {

@@ -7,6 +7,9 @@ import type {
   GhostFrame,
   GhostRun,
   HatId,
+  MissionItem,
+  MissionKind,
+  MouseRankInfo,
   PlayerProfile,
   ScarfId,
 } from './types.ts';
@@ -161,6 +164,222 @@ const VALID_CHEESE_IDS = new Set<string>(COSMETIC_CATALOG.cheese.map((c) => c.id
 const VALID_HAT_IDS = new Set<string>(COSMETIC_CATALOG.hats.map((h) => h.id));
 const VALID_SCARF_IDS = new Set<string>(COSMETIC_CATALOG.scarves.map((s) => s.id));
 
+export interface MouseRankSpec {
+  rank: number;
+  title: string;
+  minXp: number;
+  scoreBonusPct: number;
+}
+
+export const MOUSE_RANKS: readonly MouseRankSpec[] = [
+  { rank: 1, title: 'Apprentice Nibbler', minXp: 0, scoreBonusPct: 0 },
+  { rank: 2, title: 'Crumb Scout', minXp: 100, scoreBonusPct: 5 },
+  { rank: 3, title: 'Rim Runner', minXp: 250, scoreBonusPct: 10 },
+  { rank: 4, title: 'Cheddar Carve', minXp: 450, scoreBonusPct: 15 },
+  { rank: 5, title: 'Sky Hopper', minXp: 700, scoreBonusPct: 20 },
+  { rank: 6, title: 'Gouda Glider', minXp: 1000, scoreBonusPct: 25 },
+  { rank: 7, title: 'Cloud Acrobat', minXp: 1400, scoreBonusPct: 30 },
+  { rank: 8, title: 'Nimbus Legend', minXp: 1900, scoreBonusPct: 35 },
+  { rank: 9, title: 'Royal Brie', minXp: 2500, scoreBonusPct: 40 },
+  { rank: 10, title: 'Grand Fromage', minXp: 3200, scoreBonusPct: 45 },
+] as const;
+
+interface MissionTemplate {
+  id: string;
+  kind: MissionKind;
+  label: string;
+  target: number;
+  xpReward: number;
+}
+
+const MISSION_POOL: readonly MissionTemplate[] = [
+  { id: 'm_wedges_8', kind: 'wedges', label: 'Collect 8 Cheese Wedges', target: 8, xpReward: 50 },
+  { id: 'm_bounce_3', kind: 'bouncePads', label: 'Hit 3 Cracker Bounce Pads', target: 3, xpReward: 55 },
+  { id: 'm_tricks_3', kind: 'tricks', label: 'Land 3 Mid-Air Tricks', target: 3, xpReward: 65 },
+  { id: 'm_dist_250', kind: 'distance', label: 'Roll 250m in a Run', target: 250, xpReward: 60 },
+  { id: 'm_powerups_2', kind: 'powerUps', label: 'Grab 2 Sky Power-Ups', target: 2, xpReward: 55 },
+  { id: 'm_close_3', kind: 'closeCalls', label: 'Survive 3 Close Calls', target: 3, xpReward: 65 },
+  { id: 'm_banked_1', kind: 'bankedTrack', label: 'Carve a Banked Curve', target: 1, xpReward: 50 },
+  { id: 'm_strike_1', kind: 'strike', label: 'Bowl a Pin Strike', target: 1, xpReward: 70 },
+  { id: 'm_tricks_6', kind: 'tricks', label: 'Land 6 Mid-Air Tricks', target: 6, xpReward: 95 },
+  { id: 'm_wedges_18', kind: 'wedges', label: 'Collect 18 Cheese Wedges', target: 18, xpReward: 85 },
+  { id: 'm_dist_550', kind: 'distance', label: 'Reach 550m Altitude', target: 550, xpReward: 110 },
+  { id: 'm_powerups_4', kind: 'powerUps', label: 'Collect 4 Sky Power-Ups', target: 4, xpReward: 90 },
+] as const;
+
+const VALID_MISSION_KINDS = new Set<string>([
+  'bouncePads',
+  'tricks',
+  'closeCalls',
+  'wedges',
+  'strike',
+  'distance',
+  'bankedTrack',
+  'powerUps',
+]);
+
+const MAX_ACTIVE_MISSIONS = 3;
+
+export function getMouseRankInfo(rankXp: number): MouseRankInfo {
+  const safeXp = Number.isFinite(rankXp) && rankXp > 0 ? Math.floor(rankXp) : 0;
+  let idx = 0;
+  for (let i = MOUSE_RANKS.length - 1; i >= 0; i--) {
+    if (safeXp >= MOUSE_RANKS[i].minXp) {
+      idx = i;
+      break;
+    }
+  }
+  const current = MOUSE_RANKS[idx];
+  const next = MOUSE_RANKS[Math.min(idx + 1, MOUSE_RANKS.length - 1)];
+  return {
+    rank: current.rank,
+    title: current.title,
+    scoreBonusPct: current.scoreBonusPct,
+    currentXp: safeXp,
+    nextRankXp: next.minXp,
+  };
+}
+
+function createMissionFromTemplate(tpl: MissionTemplate): MissionItem {
+  return {
+    id: tpl.id,
+    kind: tpl.kind,
+    label: tpl.label,
+    target: tpl.target,
+    progress: 0,
+    completed: false,
+    xpReward: tpl.xpReward,
+  };
+}
+
+function pickNextMissionTemplate(
+  activeIds: Set<string>,
+  activeKinds: Set<MissionKind>,
+  completedIds: Set<string>,
+): MissionTemplate | null {
+  const uncompletedPool = MISSION_POOL.filter(
+    (tpl) => !activeIds.has(tpl.id) && !completedIds.has(tpl.id),
+  );
+  if (uncompletedPool.length > 0) {
+    const distinctKind = uncompletedPool.find((tpl) => !activeKinds.has(tpl.kind));
+    return distinctKind ?? uncompletedPool[0];
+  }
+
+  // Fallback when all 12 pool missions have been completed: cycle cleanly
+  const fallbackPool = MISSION_POOL.filter((tpl) => !activeIds.has(tpl.id));
+  if (fallbackPool.length === 0) return null;
+  const distinctKind = fallbackPool.find((tpl) => !activeKinds.has(tpl.kind));
+  return distinctKind ?? fallbackPool[0];
+}
+
+export function ensureActiveMissions(profile: PlayerProfile): MissionItem[] {
+  if (!Array.isArray(profile.activeMissions)) {
+    profile.activeMissions = [];
+  }
+  if (!Array.isArray(profile.completedMissionIds)) {
+    profile.completedMissionIds = [];
+  }
+
+  // Deduplicate and cap at MAX_ACTIVE_MISSIONS
+  const seenIds = new Set<string>();
+  const cleaned: MissionItem[] = [];
+  for (const item of profile.activeMissions) {
+    if (
+      item &&
+      typeof item.id === 'string' &&
+      !seenIds.has(item.id) &&
+      VALID_MISSION_KINDS.has(item.kind) &&
+      typeof item.target === 'number' &&
+      item.target > 0
+    ) {
+      seenIds.add(item.id);
+      cleaned.push(item);
+      if (cleaned.length >= MAX_ACTIVE_MISSIONS) break;
+    }
+  }
+  profile.activeMissions = cleaned;
+
+  const activeKinds = new Set<MissionKind>(profile.activeMissions.map((m) => m.kind));
+  const completedSet = new Set<string>(profile.completedMissionIds);
+
+  while (profile.activeMissions.length < MAX_ACTIVE_MISSIONS) {
+    let nextTpl = pickNextMissionTemplate(seenIds, activeKinds, completedSet);
+    if (!nextTpl) break;
+
+    // If we had to wrap around because every non-active mission was completed, reset cycle history
+    if (completedSet.has(nextTpl.id)) {
+      profile.completedMissionIds = [];
+      completedSet.clear();
+      nextTpl = pickNextMissionTemplate(seenIds, activeKinds, completedSet) ?? nextTpl;
+    }
+
+    const mission = createMissionFromTemplate(nextTpl);
+    profile.activeMissions.push(mission);
+    seenIds.add(mission.id);
+    activeKinds.add(mission.kind);
+  }
+
+  return profile.activeMissions;
+}
+
+export function applyMissionProgress(
+  profile: PlayerProfile,
+  counters: Partial<Record<MissionKind, number>>,
+): {
+  newlyCompleted: MissionItem[];
+  xpGained: number;
+  rankedUp: boolean;
+  rankInfo: MouseRankInfo;
+} {
+  ensureActiveMissions(profile);
+
+  const prevRank = getMouseRankInfo(profile.rankXp).rank;
+  const newlyCompleted: MissionItem[] = [];
+  let xpGained = 0;
+
+  for (const mission of profile.activeMissions) {
+    if (mission.completed) continue;
+    const rawVal = counters[mission.kind];
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal <= 0) {
+      continue;
+    }
+
+    const nextProgress = Math.min(mission.target, Math.max(mission.progress, Math.floor(rawVal)));
+    mission.progress = nextProgress;
+
+    if (mission.progress >= mission.target) {
+      mission.completed = true;
+      mission.progress = mission.target;
+      newlyCompleted.push(mission);
+      xpGained += mission.xpReward;
+      profile.rankXp = Math.max(0, Math.floor(profile.rankXp)) + mission.xpReward;
+      if (!profile.completedMissionIds.includes(mission.id)) {
+        profile.completedMissionIds.push(mission.id);
+      }
+    }
+  }
+
+  const rankInfo = getMouseRankInfo(profile.rankXp);
+  const rankedUp = rankInfo.rank > prevRank;
+
+  return {
+    newlyCompleted,
+    xpGained,
+    rankedUp,
+    rankInfo,
+  };
+}
+
+export function refreshCompletedMissions(profile: PlayerProfile): void {
+  ensureActiveMissions(profile);
+  const remaining = profile.activeMissions.filter((m) => !m.completed);
+  if (remaining.length === profile.activeMissions.length) {
+    return;
+  }
+  profile.activeMissions = remaining;
+  ensureActiveMissions(profile);
+}
+
 function fnv1a32(str: string): number {
   let hash = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
@@ -219,6 +438,11 @@ function createDefaultProfile(): PlayerProfile {
     },
     nickname: 'MOU',
     musicEnabled: true,
+    rankXp: 0,
+    activeMissions: [],
+    completedMissionIds: [],
+    totalTricks: 0,
+    totalPowerUps: 0,
   };
 }
 
@@ -325,6 +549,39 @@ function normalizeProfile(raw: Partial<PlayerProfile> | null): PlayerProfile {
     },
     nickname: typeof raw.nickname === 'string' ? sanitizeNickname(raw.nickname) : 'MOU',
     musicEnabled: typeof raw.musicEnabled === 'boolean' ? raw.musicEnabled : true,
+    rankXp: Math.floor(safeNum(raw.rankXp, 0)),
+    activeMissions: Array.isArray(raw.activeMissions)
+      ? raw.activeMissions
+          .filter(
+            (m): m is MissionItem =>
+              Boolean(m) &&
+              typeof m === 'object' &&
+              typeof m.id === 'string' &&
+              VALID_MISSION_KINDS.has(String(m.kind)) &&
+              typeof m.label === 'string' &&
+              typeof m.target === 'number' &&
+              Number.isFinite(m.target) &&
+              m.target > 0,
+          )
+          .slice(0, MAX_ACTIVE_MISSIONS)
+          .map((m) => ({
+            id: m.id,
+            kind: m.kind,
+            label: m.label,
+            target: Math.max(1, Math.floor(m.target)),
+            progress: Math.min(
+              Math.max(1, Math.floor(m.target)),
+              Math.floor(safeNum(m.progress, 0)),
+            ),
+            completed: Boolean(m.completed),
+            xpReward: Math.max(10, Math.floor(safeNum(m.xpReward, 50))),
+          }))
+      : [],
+    completedMissionIds: Array.isArray(raw.completedMissionIds)
+      ? raw.completedMissionIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    totalTricks: Math.floor(safeNum(raw.totalTricks, 0)),
+    totalPowerUps: Math.floor(safeNum(raw.totalPowerUps, 0)),
   };
 
   syncUnlocksInPlace(profile);
@@ -394,12 +651,16 @@ export function recordRunProgress(
     strikes: number;
     mode: GameMode;
     dateKey: string;
+    tricks?: number;
+    powerUps?: number;
   },
 ): { profile: PlayerProfile; newlyUnlocked: string[]; isNewBest: boolean } {
   const score = Math.max(0, Math.round(run.score));
   const dist = Math.max(0, Math.floor(run.distanceMeters));
   const wedges = Math.max(0, Math.floor(run.wedges));
   const strikes = Math.max(0, Math.floor(run.strikes));
+  const tricks = Math.max(0, Math.floor(run.tricks ?? 0));
+  const powerUps = Math.max(0, Math.floor(run.powerUps ?? 0));
 
   const prevCheese = new Set<CheeseSkinId>(p.unlockedCheese);
   const prevHats = new Set<HatId>(p.unlockedHats);
@@ -415,6 +676,8 @@ export function recordRunProgress(
     totalRuns: p.totalRuns + 1,
     totalWedges: p.totalWedges + wedges,
     totalStrikes: p.totalStrikes + strikes,
+    totalTricks: (p.totalTricks ?? 0) + tricks,
+    totalPowerUps: (p.totalPowerUps ?? 0) + powerUps,
     bestScore: Math.max(p.bestScore, score),
     bestDistance: Math.max(p.bestDistance, dist),
     dailyBestScore:
@@ -424,6 +687,8 @@ export function recordRunProgress(
     unlockedHats: [...p.unlockedHats],
     unlockedScarves: [...p.unlockedScarves],
     loadout: { ...p.loadout },
+    activeMissions: p.activeMissions ? p.activeMissions.map((m) => ({ ...m })) : [],
+    completedMissionIds: p.completedMissionIds ? [...p.completedMissionIds] : [],
   };
 
   const newlyUnlocked: string[] = [];
@@ -485,6 +750,7 @@ export function formatShareText(stats: GameOverStats): string {
   ];
 
   const highlightParts: string[] = [];
+  if (stats.tricksLanded > 0) highlightParts.push(`🤸 ${stats.tricksLanded} Trick${stats.tricksLanded === 1 ? '' : 's'}`);
   if (stats.strikes > 0) highlightParts.push(`🎳 ${stats.strikes} Strike${stats.strikes === 1 ? '' : 's'}`);
   if (stats.closeCalls > 0) highlightParts.push(`⚡ ${stats.closeCalls} Close Call${stats.closeCalls === 1 ? '' : 's'}`);
   highlightParts.push(`🪜 ${stats.stepsCleared} Steps`);
