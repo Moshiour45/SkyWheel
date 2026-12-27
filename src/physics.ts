@@ -874,7 +874,7 @@ export class PhysicsWorld {
       this.closeCallTiltCooldown = Math.max(0, this.closeCallTiltCooldown - dt);
     }
 
-    const groundHit = this.postHopGrace <= 0 && this.checkGround(pos, axleHoriz);
+    const groundHit = this.postHopGrace <= 0 && this.checkGround(pos, axleHoriz, forwardHoriz);
     this.prevGrounded = this.grounded;
     this.grounded = groundHit;
 
@@ -1493,7 +1493,7 @@ export class PhysicsWorld {
     }
   }
 
-  private checkGround(pos: Vec3, axleHoriz: Vec3): boolean {
+  private checkGround(pos: Vec3, axleHoriz: Vec3, forwardHoriz: Vec3): boolean {
     const maxToi = WHEEL_RADIUS + 0.18;
     const dir = { x: 0, y: -1, z: 0 };
 
@@ -1512,7 +1512,7 @@ export class PhysicsWorld {
       return true;
     }
 
-    // Secondary edge-of-tread rays so narrow plank edges feel forgiving
+    // Secondary lateral edge-of-tread rays so narrow plank edges feel forgiving
     const edgeOffset = WHEEL_HALF_WIDTH * 0.65;
     for (const sign of [-1, 1]) {
       const sideRay = new RAPIER.Ray(
@@ -1537,7 +1537,54 @@ export class PhysicsWorld {
       }
     }
 
-    return false;
+    // Fore/aft rim rays so wheels bridging a narrow seam or lip stay grounded and can always hop/roll out
+    const rimOffset = WHEEL_RADIUS * 0.68;
+    for (const sign of [-1, 1]) {
+      const rimRay = new RAPIER.Ray(
+        {
+          x: pos.x + forwardHoriz.x * rimOffset * sign,
+          y: pos.y,
+          z: pos.z + forwardHoriz.z * rimOffset * sign,
+        },
+        dir,
+      );
+      const rimHit = this.world.castRay(
+        rimRay,
+        maxToi,
+        true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        undefined,
+        this.wheelCollider,
+        this.wheelBody,
+      );
+      if (rimHit !== null) {
+        return true;
+      }
+    }
+
+    // Final Rapier contact-manifold fallback: if any solid collider is physically supporting the wheel
+    // upward (e.g., wheel pinched between two angled deck edges or resting on a rolling drum),
+    // treat it as grounded so the player can never get soft-locked without Jump/Drive!
+    let contactSupported = false;
+    this.world.contactPairsWith(this.wheelCollider, (otherCollider) => {
+      if (contactSupported || otherCollider.isSensor()) return;
+      this.world.contactPair(this.wheelCollider, otherCollider, (manifold, flipped) => {
+        if (contactSupported || manifold.numContacts() <= 0) return;
+        const n = manifold.normal();
+        // Normal points from collider1 -> collider2; upward support on wheelCollider is flipped ? +n.y : -n.y
+        const supportUp = flipped ? n.y : -n.y;
+        if (supportUp > 0.22) {
+          for (let i = 0; i < manifold.numContacts(); i++) {
+            if (manifold.contactDist(i) <= 0.08) {
+              contactSupported = true;
+              break;
+            }
+          }
+        }
+      });
+    });
+
+    return contactSupported;
   }
 
   private computeAnimState(moveInput: number, steerInput: number): MouseAnimState {

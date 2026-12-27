@@ -4074,9 +4074,9 @@ function buildSkySteps(
   // Keep lateral shift within pad overlap corridor so edge-to-edge jump distance stays <= safeGap
   const maxLatShift = Math.min(padW * 0.42, seg <= 9 ? 0.95 : lerp(1.05, 1.3, diff));
 
-  // Subtle overall heading shift for the stepping stones
-  const dYaw = pickTurnDelta(cur.yaw, 0.16, rng);
-  const stepYaw = cur.yaw + dYaw;
+  // Subtle overall heading shift for the stepping stones (capped so inner corner gap never shrinks below wheel diameter!)
+  const rawDYaw = pickTurnDelta(cur.yaw, 0.14, rng);
+  let stepYaw = cur.yaw + rawDYaw;
 
   for (let i = 0; i < padCount; i++) {
     const rawGap = getStepGap(seg, diff, rng);
@@ -4089,12 +4089,22 @@ function buildSkySteps(
     const clampedDy = clamp(stepDy, -0.55, 0.55);
     const nextY = clamp(cur.y + clampedDy, MIN_ELEV_Y, MAX_ELEV_Y);
     const actualDy = nextY - cur.y;
-    // Shrink gap slightly when jumping upward so every single jump is guaranteed clearable
-    const safeGap = clamp(
+
+    // On pad 0 (transitioning from cur.yaw -> stepYaw), enforce corner-sweep clearance so inner deck corners
+    // NEVER pinch closer than 1.50m (wheel diameter = 1.24m), preventing wheel-wedging V-cracks!
+    const prevSpanW = i === 0 ? Math.max(padW, entryW) : padW;
+    let safeGap = clamp(
       Math.min(rawGap, MAX_GAP_M - Math.max(0, actualDy) * 0.65),
-      1.2,
+      1.55,
       MAX_GAP_M,
     );
+    if (i === 0) {
+      const maxCornerAngle = Math.asin(clamp((safeGap - 1.48) / Math.max(1, prevSpanW), 0, 0.2));
+      const clampedDYaw = clamp(rawDYaw, -maxCornerAngle, maxCornerAngle);
+      stepYaw = cur.yaw + clampedDYaw;
+      const cornerSweep = prevSpanW * Math.abs(Math.sin(clampedDYaw));
+      safeGap = clamp(Math.max(safeGap, 1.50 + cornerSweep), 1.55, MAX_GAP_M);
+    }
 
     const padLen = seg <= 9 ? 4.8 : clamp(lerp(4.6, 3.5, diff), 3.3, 4.8);
     const latOffset = (i % 2 === 0 ? -1 : 1) * (0.45 + rng() * 0.55) * maxLatShift;
