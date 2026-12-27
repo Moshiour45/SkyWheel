@@ -1,3 +1,4 @@
+import { inject } from '@vercel/analytics';
 import * as THREE from 'three';
 import { SoundEngine } from './audio';
 import { FollowCamera } from './camera';
@@ -163,6 +164,9 @@ async function bootstrap(): Promise<void> {
   if (!(canvas instanceof HTMLCanvasElement)) {
     throw new Error('SkyWheel: required canvas element #game-canvas not found.');
   }
+
+  // Initialize Vercel Web Analytics
+  inject();
 
   // 1. Mobile Controls, Adaptive GPU Renderer, Scene, Environment, Procedural Textures, Physics
   const mobile = new MobileControls(document.getElementById('mobile-controls'));
